@@ -43,9 +43,11 @@ Reference **Rectify** is intended for photographs of physical prints or pages. I
 - Camera access for Live mode
 - HTTPS for camera access outside `localhost`; GitHub Pages provides HTTPS
 
-OpenCV 4.13 is loaded from the pinned official OpenCV URL when detection or tracking is first used. Automatic contour detection waits for the asynchronous runtime inside a disposable, versioned Web Worker so OpenCV cannot block the interface. Rectification uses WebGL and does not require OpenCV. If OpenCV cannot load, still/manual corner workflows remain available. For fully offline deployment, vendor the same OpenCV prebuilt and update `OPEN_CV_URL` in `src/cv.js`.
+OpenCV 4.13 is loaded from the pinned official OpenCV URL when detection or tracking is first used. Automatic detection runs in a disposable Web Worker. It looks for edges and regions in brightness and colour, then checks the four sides against the project aspect ratio and perspective. Rectification uses WebGL and does not require OpenCV. If OpenCV cannot load, still/manual corner workflows remain available. For fully offline deployment, vendor the same OpenCV prebuilt and update `OPEN_CV_URL` in `src/cv.js`.
 
-Live optical-flow sampling uses the main-thread OpenCV runtime, is capped at a responsive cadence, and automatically pauses in manual-corner mode if a device exceeds the processing budget.
+Hold the phone steady until Live finds the canvas. Detection and tracking start from the same frame. The tracker follows details inside the painting, checks that they move together and uses the original colour boundaries to correct drift. It searches again if the evidence becomes too weak or the canvas moves out of view. Blank pages, glare, page turns and competing frames can still cause a miss. Check the orientation after a large rotation and adjust the corners if needed.
+
+Live optical flow runs at a limited cadence on the main thread. If a step exceeds the device processing budget, tracking pauses in manual-corner mode.
 
 Live tracking preserves the full measured motion between samples. The overlay smooths its movement and catches up when the phone stops. During automatic tracking, Capture painting uses the latest unsmoothed corners. Hold the phone steady for capture because the video can advance between samples.
 
@@ -54,6 +56,9 @@ When OpenCV reports a detection or tracking problem, an issue chip appears in th
 Photo detection reports its confidence in the workflow status and rejects weak candidates so they cannot silently replace the current corners. Live reacquisition keeps the last OpenCV issue visible until a retry succeeds.
 
 ## Tests
+
+The [registration benchmarks](docs/development.md#registration-benchmarks) run generated detection and motion cases during `npm run check`. Use `npm run benchmark` to compare them with your own local photos and clips in `tracking_samples/`.
+
 
 For the local agent browser loop, setup instructions and screenshots/traces,
 see [Development](docs/development.md). `npm run test:browser` runs desktop and

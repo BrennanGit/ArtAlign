@@ -1,6 +1,6 @@
 import { AssetCache, imageFromBlob } from "./assets.js";
 import { CanonicalCompositor, layerSourcePoint, referenceBounds, referenceSourcePoint } from "./canonical.js?runtime=6";
-import { CanvasTracker, detectCanvasQuad, rectifySource, trackingScheduleDelay } from "./cv.js?runtime=5";
+import { CanvasTracker, detectCanvasQuad, rectifySource, trackingScheduleDelay } from "./cv.js?runtime=6";
 import { applyLinkedTransform, applyReferenceHandle, clampPoint, gestureFromPointers, nearestCorner, relativePointerSamples, panAndZoomView, panViewByPointer, relativePointer, zoomFocusFromPointer, zoomViewAt } from "./input.js?runtime=5";
 import {
   ASPECT_PRESETS,
@@ -1040,7 +1040,10 @@ async function redetectCanvas() {
   renderer?.setProjection(project.projection.quad, view === "live" ? 0 : OVERLAY_OPACITY);
   let detectionAccepted = false;
   try {
-    const result = await detectCanvasQuad(source, project.canvas.ratioWidth / project.canvas.ratioHeight, 480, { signal: detectionAbort.signal });
+    const result = await detectCanvasQuad(source, project.canvas.ratioWidth / project.canvas.ratioHeight, 480, {
+      signal: detectionAbort.signal,
+      forTracking: detectionView === "live",
+    });
     if (view !== detectionView || detectionAbort.signal.aborted) return;
     if (!result) throw new Error("No plausible canvas found");
     const confidence = Number(result.confidence);
@@ -1060,7 +1063,7 @@ async function redetectCanvas() {
     renderer?.setProjection(result.quad, OVERLAY_OPACITY);
     drawInteraction();
     scheduleSave();
-    if (view === "live") await startLiveTracking(source, result.quad, detectionAbort.signal);
+    if (view === "live") await startLiveTracking(result.frame, result.quad, detectionAbort.signal);
   } catch (error) {
     if (error.name === "AbortError" || detectionAbort.signal.aborted || view !== detectionView) return;
     project.projection.tracking = view === "live" ? "searching" : "manual";

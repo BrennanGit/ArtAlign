@@ -95,22 +95,92 @@ An SVG import attempted during setup failed in the app's createImageBitmap path;
 the smoke suite uses PNG, a representative raster input. Application behavior
 was not changed as part of tooling setup.
 
-## OpenCV motion replay
+## Registration benchmarks
 
-The regular browser suite checks Live capture with a synthetic camera and
-controlled corner positions. For real optical flow, cache the same pinned
-script used by the app. The following command downloads it once.
+`npm run browser:setup` downloads the app’s pinned OpenCV 4.13.0 build,
+verifies its SHA-256 digest and caches it under `.cache/`. Rerun setup
+once on older checkouts. Playwright serves this file locally to the detector
+worker and main thread. Tests run without a network connection after setup.
 
-```sh
-mkdir -p .cache
-curl -fLsS https://docs.opencv.org/4.13.0/opencv.js -o .cache/opencv-4.13.0.js
-npm run test:browser -- tracking
+`npm run check` includes two generated cases on desktop and phone-sized
+Chromium. A perspective still tests detection. A 21-frame pan and hold
+tests detection, optical flow and settling. Both use the production
+`detectCanvasQuad` and `CanvasTracker` through `tests/browser/replay.js`.
+The ordered corners must be within 6 px for detection, 1 px for raw tracking,
+8 px for the moving overlay and 1 px after the hold. To run these alone,
+use `npm run test:browser -- benchmark.spec.js`. The committed images and
+exact labels are reproducible with `node tests/fixtures/tracking/generate.mjs`
+on Node 22.2 or later. The live tests also check reacquisition and the camera handoff. One scene
+moves a painting across a stationary, high-contrast background. Its border
+differs from the wall in colour at nearly identical brightness. The test
+checks that the tracker stays with the painting and releases a blank frame.
+
+### Private samples
+
+Place local JPEGs, PNGs, MOVs and MP4s anywhere under `tracking_samples/`.
+For clips install FFmpeg on PATH. Stop the development server, then run
+`npm run benchmark`. This runs the generated checks once and measures
+the private cases in desktop Chromium. Local scores are observations, so
+a hard scene does not fail the test. The report files are replaced on each
+run. Keep a copy of `results.json` before changing the tracker or labels.
+
+- Open `.cache/benchmark/index.html` for labelled overlays and scores.
+  Yellow dashes mark the intended surface, red shows detection and cyan
+  shows the smoothed tracker output. Review the target notes for ambiguous
+  scenes before relying on a score.
+- `.cache/benchmark/results.json` contains the summary and per-frame values,
+  including corner positions, confidence, errors, elapsed time and features.
+- Media, annotations and reports stay in ignored directories. The HTML
+  embeds thumbnails. Treat it as private along with the original samples.
+
+Add `photos.json` and/or `videos.json` at the sample root to score accuracy.
+Keys are case-sensitive relative paths with forward slashes. Each entry
+uses the physical width divided by height and a map of zero-based frame
+indices to observed corner coordinates. Use the displayed orientation after
+rotation, with (0,0) at top left and (1,1) at bottom right. Follow physical
+top left, top right, bottom right and bottom left through camera rotation.
+A photo uses frame 0. Omit unlabelled frames and explicitly use null for
+frames where the whole plane cannot be registered.
+
+```json
+{
+  "study/pan.MOV": {
+    "aspect": 1.25,
+    "note": "Front canvas, inside the wooden frame",
+    "labels": {
+      "0": [[0.1,0.2],[0.8,0.2],[0.8,0.7],[0.1,0.7]],
+      "16": null
+    }
+  }
+}
 ```
 
-When the file exists, Playwright serves it locally for a synthetic pan and
-hold at both viewport sizes. Without it, only that replay skips. The test
-starts from known corners and measures motion, display lag and reset error.
-It bypasses automatic contour detection.
+Clips are autorotated and decoded at 8 fps with a 480 px long edge.
+The benchmark calls detection on frame zero and labelled frames at least
+eight frames after the previous detection. Tracking starts independently
+from the first usable manual quad. Each subsequent frame runs through the
+tracker until confidence drops below 0.35. A lost track can restart at the
+next usable label. A clip without labels uses the first accepted detection
+when available. Files missing an entry default to square aspect and cannot
+contribute accuracy measurements.
+
+### Interpreting the numbers
+
+Each error is the largest distance between corresponding corners, scaled
+to a 480 px long edge. Alignment allows 12 px (2.5% of that edge) as an
+initial tolerance for approximate labels. Keep corner order fixed because
+a correctly outlined canvas rotated by a quarter turn projects the painting
+incorrectly. A miss is a rejected estimate on a usable target. Off target
+means an accepted estimate outside tolerance. A false lock is an accepted
+quad on an explicitly unusable frame.
+
+The alignment denominator includes misses and unavailable predictions
+after initialisation. Error percentiles include accepted, labelled predictions
+only. Tracking alignment uses the displayed quad. Raw errors are separate
+in JSON. Timing includes worker startup for detection and the synchronous
+tracking step for flow. Decoding files, rendering the UI and camera scheduling
+are outside these timings. This replay measures the algorithms independently
+of live acquisition, camera latency and device speed.
 
 ## Editing workload
 

@@ -1,7 +1,8 @@
-import { homographyFromQuad, isPlausibleQuad, orderCorners, quadArea, smoothQuad } from "./geometry.js";
+import { homographyFromQuad, invertHomography, isPlausibleQuad, projectPoint, smoothQuad } from "./geometry.js";
+import { captureEdges, refineEdges } from "./cv-edges.js";
 
 const OPEN_CV_URL = "https://docs.opencv.org/4.13.0/opencv.js";
-const CV_WORKER_URL = new URL("./cv-worker.js?runtime=3", import.meta.url);
+const CV_WORKER_URL = new URL("./cv-worker.js?runtime=4", import.meta.url);
 let openCvPromise = null;
 
 export function loadOpenCv(url = OPEN_CV_URL) {
@@ -34,34 +35,16 @@ export function loadOpenCv(url = OPEN_CV_URL) {
   return openCvPromise;
 }
 
-export async function detectCanvasQuad(source, expectedAspect = 1, maxDimension = 480, options = {}) {
-  const frame = sourceCanvas(source, maxDimension);
-  const image = frame.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, frame.width, frame.height);
-  return detectInWorker(image, expectedAspect, options.signal);
-}
-
-export function scoreQuadCandidate(quad, expectedAspect = 1) {
-  if (!isPlausibleQuad(quad)) return 0;
-  const top = distance(quad[0], quad[1]);
-  const right = distance(quad[1], quad[2]);
-  const bottom = distance(quad[2], quad[3]);
-  const left = distance(quad[3], quad[0]);
-  const observedAspect = (top + bottom) / Math.max(0.001, right + left);
-  const aspectPenalty = Math.abs(Math.log(observedAspect / Math.max(0.001, expectedAspect)));
-  const centre = quad.reduce((point, corner) => ({ x: point.x + corner.x / 4, y: point.y + corner.y / 4 }), { x: 0, y: 0 });
-  const centrePenalty = Math.hypot(centre.x - 0.5, centre.y - 0.5);
-  return quadArea(quad) / (1 + aspectPenalty * 0.45 + centrePenalty * 0.25);
-}
-
-export function trackingConfidence({ totalFeatures, trackedFeatures, meanError, quad, previousQuad }) {
-  if (totalFeatures < 8 || trackedFeatures < 8 || !isPlausibleQuad(quad)) return 0;
+export function trackingConfidence({ totalFeatures, trackedFeatures, meanError, quad, previousQuad, coverage = 1 }) {
+  if (totalFeatures < 8 || trackedFeatures < 8 || trackedFeatures / totalFeatures < 0.35 || coverage < 0.36
+    || !isPlausibleQuad(quad, 0.025) || quad.some(({ x, y }) => x < -0.04 || x > 1.04 || y < -0.04 || y > 1.04)) return 0;
   const featureScore = Math.min(1, trackedFeatures / 40) * Math.min(1, trackedFeatures / totalFeatures);
-  const errorScore = Math.max(0, 1 - meanError / 24);
+  const errorScore = Math.max(0, 1 - meanError / 18);
   const movement = previousQuad
     ? quad.reduce((sum, point, index) => sum + distance(point, previousQuad[index]), 0) / 4
     : 0;
   const consistencyScore = Math.max(0, 1 - movement / 0.32);
-  return Math.max(0, Math.min(1, featureScore * 0.5 + errorScore * 0.3 + consistencyScore * 0.2));
+  return Math.max(0, Math.min(1, featureScore * 0.42 + coverage * 0.14 + errorScore * 0.29 + consistencyScore * 0.15));
 }
 
 export function trackingScheduleDelay(processingMs, targetInterval = 125, minimumYield = 80) {
@@ -78,6 +61,7 @@ export class CanvasTracker {
     this.previousPoints = null;
     this.rawQuad = null;
     this.displayQuad = null;
+    this.edges = null;
   }
 
   async initialize(source, quad) {
@@ -85,9 +69,10 @@ export class CanvasTracker {
     this.cv = await loadOpenCv();
     const frame = sourceCanvas(source, this.maxDimension);
     this.previousGray = grayscaleMat(this.cv, frame);
-    this.previousPoints = this.#findFeatures(this.previousGray);
     this.rawQuad = quad.map((point) => ({ ...point }));
     this.displayQuad = this.rawQuad;
+    this.previousPoints = this.#findFeatures(this.previousGray, this.rawQuad);
+    this.edges = captureEdges(frame, this.rawQuad);
     return this.previousPoints.rows;
   }
 
@@ -100,79 +85,106 @@ export class CanvasTracker {
     const nextPoints = new this.cv.Mat();
     const status = new this.cv.Mat();
     const errors = new this.cv.Mat();
+    const returnedPoints = new this.cv.Mat();
+    const backStatus = new this.cv.Mat();
+    const backErrors = new this.cv.Mat();
+    const inlierMask = new this.cv.Mat();
     const totalFeatures = this.previousPoints.rows;
     let homography = null;
     let sourcePoints = null;
     let destinationPoints = null;
-    let transformedPoints = null;
 
     try {
+      const failed = (trackedFeatures = 0) => ({ quad: this.displayQuad, confidence: 0, trackedFeatures });
+      if (totalFeatures < 8 || frame.width !== this.previousGray.cols || frame.height !== this.previousGray.rows) {
+        return failed();
+      }
+      const window = new this.cv.Size(17, 17);
+      const criteria = new this.cv.TermCriteria(this.cv.TermCriteria_COUNT | this.cv.TermCriteria_EPS, 20, 0.01);
       this.cv.calcOpticalFlowPyrLK(
-        this.previousGray,
-        currentGray,
-        this.previousPoints,
-        nextPoints,
-        status,
-        errors,
-        new this.cv.Size(15, 15),
-        2,
-        new this.cv.TermCriteria(this.cv.TermCriteria_COUNT | this.cv.TermCriteria_EPS, 20, 0.01),
+        this.previousGray, currentGray, this.previousPoints, nextPoints, status, errors, window, 2, criteria,
+      );
+      this.cv.calcOpticalFlowPyrLK(
+        currentGray, this.previousGray, nextPoints, returnedPoints, backStatus, backErrors, window, 2, criteria,
       );
       const previous = [];
       const current = [];
-      let errorTotal = 0;
+      const goodErrors = [];
       for (let index = 0; index < status.rows; index += 1) {
         const error = errors.data32F[index];
-        if (!status.data[index] || !Number.isFinite(error) || error > 32) continue;
-        previous.push(this.previousPoints.data32F[index * 2], this.previousPoints.data32F[index * 2 + 1]);
-        current.push(nextPoints.data32F[index * 2], nextPoints.data32F[index * 2 + 1]);
-        errorTotal += error;
+        if (!status.data[index] || !backStatus.data[index] || !Number.isFinite(error) || error > 26) continue;
+        const x = this.previousPoints.data32F[index * 2];
+        const y = this.previousPoints.data32F[index * 2 + 1];
+        const nx = nextPoints.data32F[index * 2];
+        const ny = nextPoints.data32F[index * 2 + 1];
+        if (Math.hypot(x - returnedPoints.data32F[index * 2], y - returnedPoints.data32F[index * 2 + 1]) > 1.4
+          || nx < 2 || ny < 2 || nx >= frame.width - 2 || ny >= frame.height - 2) continue;
+        previous.push(x, y);
+        current.push(nx, ny);
+        goodErrors.push(error);
       }
-      const trackedFeatures = previous.length / 2;
-      if (trackedFeatures < 8) return { quad: this.displayQuad, confidence: 0, trackedFeatures };
+      const matches = goodErrors.length;
+      if (matches < 8) return failed(matches);
 
-      sourcePoints = this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, previous);
-      destinationPoints = this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, current);
-      homography = this.cv.findHomography(sourcePoints, destinationPoints, this.cv.RANSAC, 3);
-      if (!homography || homography.empty()) return { quad: this.displayQuad, confidence: 0, trackedFeatures };
+      sourcePoints = this.cv.matFromArray(matches, 1, this.cv.CV_32FC2, previous);
+      destinationPoints = this.cv.matFromArray(matches, 1, this.cv.CV_32FC2, current);
+      homography = this.cv.findHomography(sourcePoints, destinationPoints, this.cv.RANSAC, 1.8, inlierMask, 500, 0.995);
+      if (!homography || homography.empty()) return failed();
 
-      // The homography moves points from previousGray, so its input must
-      // represent that exact frame. Feeding back a filtered quad loses motion.
-      const quadPixels = this.rawQuad.flatMap((point) => [point.x * frame.width, point.y * frame.height]);
-      const sourceQuad = this.cv.matFromArray(4, 1, this.cv.CV_32FC2, quadPixels);
-      transformedPoints = new this.cv.Mat();
-      this.cv.perspectiveTransform(sourceQuad, transformedPoints, homography);
-      sourceQuad.delete();
-      const candidate = Array.from({ length: 4 }, (_, index) => ({
-        x: transformedPoints.data32F[index * 2] / frame.width,
-        y: transformedPoints.data32F[index * 2 + 1] / frame.height,
-      }));
+      const previousPixels = pixelQuad(this.rawQuad, frame.width, frame.height);
+      const pixelsToPlane = invertHomography(homographyFromQuad(previousPixels));
+      const inlierPositions = [];
+      const inlierPoints = [];
+      let errorTotal = 0;
+      for (let index = 0; index < matches; index += 1) {
+        if (!inlierMask.data[index]) continue;
+        inlierPositions.push(projectPoint(pixelsToPlane, { x: previous[index * 2], y: previous[index * 2 + 1] }));
+        inlierPoints.push(current[index * 2], current[index * 2 + 1]);
+        errorTotal += goodErrors[index];
+      }
+      const trackedFeatures = inlierPositions.length;
+      const coverage = trackingCoverage(inlierPositions);
+      const matrix = homography.data64F;
+      const predicted = previousPixels.map((point) => projectPoint(matrix, point))
+        .map(({ x, y }) => ({ x: x / frame.width, y: y / frame.height }));
+      const refined = isPlausibleQuad(predicted, 0.025) ? refineEdges(frame, predicted, this.edges) : null;
+      const candidate = isPlausibleQuad(refined, 0.025) ? refined : predicted;
       const confidence = trackingConfidence({
         totalFeatures,
         trackedFeatures,
         meanError: errorTotal / trackedFeatures,
         quad: candidate,
         previousQuad: this.rawQuad,
+        coverage,
       });
-      if (confidence <= 0) return { quad: this.displayQuad, confidence, trackedFeatures };
+      if (confidence <= 0) return failed(trackedFeatures);
 
+      const displayed = pixelQuad(this.displayQuad, frame.width, frame.height);
+      const motion = Math.max(...pixelQuad(candidate, frame.width, frame.height)
+        .map((point, index) => distance(point, displayed[index])));
+      const response = Math.max(this.smoothing, Math.min(1, motion / 6));
+      const newPoints = trackedFeatures < 42 || coverage < 0.55
+        ? this.#findFeatures(currentGray, candidate)
+        : this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, inlierPoints);
+      const newGray = currentGray.clone();
       this.rawQuad = candidate;
-      this.displayQuad = smoothQuad(this.displayQuad, candidate, this.smoothing);
+      this.displayQuad = smoothQuad(this.displayQuad, candidate, response);
       this.previousGray.delete();
       this.previousPoints.delete();
-      this.previousGray = currentGray.clone();
-      this.previousPoints = trackedFeatures < 24
-        ? this.#findFeatures(this.previousGray)
-        : this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, current);
+      this.previousGray = newGray;
+      this.previousPoints = newPoints;
       return { quad: this.displayQuad.map((point) => ({ ...point })), confidence, trackedFeatures };
     } finally {
       currentGray.delete();
       nextPoints.delete();
       status.delete();
       errors.delete();
+      returnedPoints.delete();
+      backStatus.delete();
+      backErrors.delete();
+      inlierMask.delete();
       sourcePoints?.delete();
       destinationPoints?.delete();
-      transformedPoints?.delete();
       homography?.delete();
     }
   }
@@ -184,18 +196,65 @@ export class CanvasTracker {
     this.previousPoints = null;
     this.rawQuad = null;
     this.displayQuad = null;
+    this.edges = null;
   }
 
-  #findFeatures(gray) {
+  #findFeatures(gray, quad) {
     const points = new this.cv.Mat();
-    const mask = new this.cv.Mat();
+    const mask = this.cv.Mat.zeros(gray.rows, gray.cols, this.cv.CV_8UC1);
     try {
-      this.cv.goodFeaturesToTrack(gray, points, 80, 0.01, 7, mask, 3, false, 0.04);
-      return points;
+      const pixels = pixelQuad(quad, gray.cols, gray.rows);
+      const maskPixels = mask.data;
+      for (let row = 2; row < gray.rows - 2; row += 1) {
+        const crossings = [];
+        for (let side = 0; side < 4; side += 1) {
+          const a = pixels[side];
+          const b = pixels[(side + 1) % 4];
+          if ((a.y <= row && b.y > row) || (b.y <= row && a.y > row)) {
+            crossings.push(a.x + (b.x - a.x) * (row - a.y) / (b.y - a.y));
+          }
+        }
+        if (crossings.length !== 2) continue;
+        const start = Math.max(2, Math.ceil(Math.min(...crossings)));
+        const end = Math.min(gray.cols - 2, Math.floor(Math.max(...crossings)) + 1);
+        if (start < end) maskPixels.fill(255, row * gray.cols + start, row * gray.cols + end);
+      }
+      this.cv.goodFeaturesToTrack(gray, points, 140, 0.001, 4, mask, 3, false, 0.04);
+      const pixelsToPlane = invertHomography(homographyFromQuad(pixels));
+      const cellCounts = new Array(9).fill(0);
+      const selected = [];
+      for (let index = 0; index < points.rows; index += 1) {
+        const x = points.data32F[index * 2];
+        const y = points.data32F[index * 2 + 1];
+        const cell = planeGridIndex(projectPoint(pixelsToPlane, { x, y }));
+        if (cellCounts[cell] >= 9) continue;
+        cellCounts[cell] += 1;
+        selected.push(x, y);
+      }
+      return this.cv.matFromArray(selected.length / 2, 1, this.cv.CV_32FC2, selected);
     } finally {
+      points.delete();
       mask.delete();
     }
   }
+}
+
+function pixelQuad(quad, width, height) {
+  return quad.map(({ x, y }) => ({ x: x * width, y: y * height }));
+}
+
+function planeGridIndex({ x, y }) {
+  const column = Math.min(2, Math.max(0, Math.floor(3 * x)));
+  const row = Math.min(2, Math.max(0, Math.floor(3 * y)));
+  return row * 3 + column;
+}
+
+function trackingCoverage(points) {
+  if (!points.length) return 0;
+  const xs = points.map(({ x }) => x);
+  const ys = points.map(({ y }) => y);
+  const cells = new Set(points.map(planeGridIndex));
+  return Math.min(1, Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), cells.size / 6);
 }
 
 export async function rectifySource(source, quad, width, height) {
@@ -281,30 +340,17 @@ function canvasBlob(canvas) {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Could not encode rectified image")), "image/png"));
 }
 
-function detectInWorker(image, expectedAspect, signal) {
+export function detectCanvasQuad(source, expectedAspect = 1, maxDimension = 480, { signal, forTracking = false } = {}) {
   if (typeof Worker === "undefined") {
     return Promise.reject(new Error("Automatic detection is unavailable. Adjust corners manually."));
   }
-  return runCvWorker({
-    operation: "detect",
-    width: image.width,
-    height: image.height,
-    pixels: image.data.buffer,
-    expectedAspect,
-  }, [image.data.buffer], {
-    signal,
-    timeoutMs: 15000,
-    timeoutMessage: "Automatic detection timed out. Adjust corners manually.",
-  });
-}
-
-function runCvWorker(payload, transfers, { signal, timeoutMs, timeoutMessage }) {
-  if (typeof Worker === "undefined") return Promise.reject(new Error("OpenCV workers are unavailable in this browser."));
   return new Promise((resolve, reject) => {
     const worker = new Worker(CV_WORKER_URL);
-    const id = `${Date.now()}-${Math.random()}`;
+    let frame;
+    let workerReady = false;
+    let trackerReady = false;
     let settled = false;
-    const timeout = setTimeout(() => finish(reject, new Error(timeoutMessage)), timeoutMs);
+    const timeout = setTimeout(() => finish(reject, new Error("Automatic detection timed out. Adjust corners manually.")), 15000);
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
@@ -316,13 +362,34 @@ function runCvWorker(payload, transfers, { signal, timeoutMs, timeoutMessage }) 
     const abort = () => finish(reject, new DOMException("Detection cancelled", "AbortError"));
     if (signal?.aborted) return abort();
     signal?.addEventListener("abort", abort, { once: true });
-    worker.onmessage = (event) => {
-      if (event.data.id !== id) return;
-      if (event.data.error) finish(reject, new Error(event.data.error));
-      else finish(resolve, event.data.result);
+    const sendFrame = () => {
+      if (settled) return;
+      try {
+        frame = sourceCanvas(source, maxDimension);
+        const { width, height } = frame;
+        const pixels = frame.getContext("2d").getImageData(0, 0, width, height).data.buffer;
+        worker.postMessage({ operation: "detect", openCvUrl: OPEN_CV_URL, width, height, pixels, expectedAspect }, [pixels]);
+      } catch (error) {
+        finish(reject, error);
+      }
     };
     worker.onerror = (event) => finish(reject, new Error(event.message || "Automatic detection failed"));
-    worker.postMessage({ id, openCvUrl: OPEN_CV_URL, ...payload }, transfers);
+    worker.onmessage = ({ data }) => {
+      if (data.error) finish(reject, new Error(data.error));
+      else if (data.ready) {
+        workerReady = true;
+        if (trackerReady) sendFrame();
+      } else finish(resolve, forTracking && data.result ? { ...data.result, frame } : data.result);
+    };
+    if (forTracking) {
+      // Load both runtimes before sampling the moving camera. The tracker must
+      // start on the very same pixels as the detected corners.
+      worker.postMessage({ operation: "prepare", openCvUrl: OPEN_CV_URL });
+      loadOpenCv().then(() => {
+        trackerReady = true;
+        if (workerReady) sendFrame();
+      }, error => finish(reject, error));
+    } else sendFrame();
   });
 }
 

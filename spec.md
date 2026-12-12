@@ -280,12 +280,13 @@ That supports normal comparison and could later also support a projector/tracing
 
 Use OpenCV.js.
 
-For each detection the main thread downsamples to at most 480 pixels on
-the long edge and transfers RGBA pixels to a disposable worker. The worker
-uses grayscale, Gaussian blur, Canny, morphological closing, contour retrieval
-and polygon approximation. It filters for plausible convex quadrilaterals
-and ranks by normalised area, aspect agreement and proximity to frame centre.
-This heuristic can select other rectangles.
+The main thread downsamples to a 480 pixel long edge at most and transfers
+RGBA pixels to a disposable worker. The worker combines contours, line
+intersections and colour regions to find candidate quadrilaterals. It
+checks for consistent contrast along the four sides and compares the
+estimated physical aspect ratio under perspective with the project ratio.
+A fitted boundary can bridge small gaps. Other rectangles can still win,
+and the outline alone cannot resolve every rotation.
 
 Photo and Live reject confidence below 0.2 and keep the previous corners.
 A status chip reports issues. Reference rectification uses its own session
@@ -394,10 +395,15 @@ Relevant OpenCV.js functionality:
     cv.goodFeaturesToTrack()
     cv.calcOpticalFlowPyrLK()
 
-Tracking samples the whole image at up to 320 pixels on the long edge,
-including background features. Pyramidal Lucas–Kanade flow supplies pairs
-to a RANSAC homography estimate. The tracker runs on the main thread with a
-125 ms target interval and at least 80 ms of yield between samples.
+Live waits for the detector and tracker runtimes to load before sampling
+the camera. Optical flow starts from the same frame as detection. At up
+to 320 pixels on the long edge, the tracker selects features inside the
+quad, limiting the number in each cell of a 3 × 3 grid on the painting.
+It checks pyramidal Lucas–Kanade matches in both directions and uses
+RANSAC to estimate a homography. The inliers must cover enough of the
+painting. Nearby edges with a colour change matching the initial frame
+can correct accumulated drift. The tracker runs on the main thread with
+a 125 ms target interval and at least 80 ms of yield between samples.
 
 ### Tracking confidence
 
@@ -417,11 +423,9 @@ chip remain available when automatic registration fails.
 
 ### Stabilisation
 
-Tracking coordinates may jitter.
-
-Apply light temporal smoothing to the quad or homography.
-
-Avoid excessive smoothing because visible lag while moving the phone will be worse than slight jitter.
+The display smooths small movements and follows large displacements
+more quickly. The next motion estimate and live capture use the latest
+unsmoothed corners.
 
 ---
 

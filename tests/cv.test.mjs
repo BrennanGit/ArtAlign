@@ -45,6 +45,14 @@ test("tracking confidence rejects sparse or implausible updates", () => {
   assert.equal(trackingConfidence({ totalFeatures: 60, trackedFeatures: 50, meanError: 1, quad: crossed, previousQuad: square }), 0);
 });
 
+test("tracking confidence requires distributed support on a visible plane", () => {
+  const evidence = { totalFeatures: 60, trackedFeatures: 52, meanError: 1, quad: square, previousQuad: square };
+  assert.equal(trackingConfidence({ ...evidence, coverage: 0.2 }), 0);
+  assert.equal(trackingConfidence({ ...evidence, trackedFeatures: 18 }), 0);
+  const clipped = square.map(({ x, y }) => ({ x: x + 0.2, y }));
+  assert.equal(trackingConfidence({ ...evidence, quad: clipped }), 0);
+});
+
 test("tracking cadence always yields and targets a bounded sample rate", () => {
   assert.equal(trackingScheduleDelay(20), 105);
   assert.equal(trackingScheduleDelay(100), 80);

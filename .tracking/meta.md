@@ -1,7 +1,7 @@
 # Tracking Meta Index
 
 - Index created: {YYYY-MM-DD}
-- Last updated: 2026-12-12 19:18 UTC
+- Last updated: 2026-12-12 21:12 UTC
 
 ---
 
@@ -21,6 +21,16 @@
 
 ---
 ## Tasks
+
+- [done] 051-registration — Improve automatic registration and live tracking (2026-12-12) — Owner: agent
+  Type: fix
+  Files: src/cv-worker.js, src/cv.js, src/cv-edges.js, src/app.js, index.html, tests/browser/tracking.spec.js, tests/cv.test.mjs, README.md, spec.md, docs/development.md, .tracking/architecture.md
+  Functions: detectCanvasQuad(), selectQuad(), CanvasTracker, trackingConfidence(), captureEdges(), refineEdges(), redetectCanvas(), startLiveTracking()
+
+- [done] 050-tracking-benchmarks — Canvas detection and tracking benchmarks (2026-12-12) — Owner: agent
+  Type: tooling
+  Files: .gitignore, scripts/browser.mjs, package.json, tests/browser/{benchmark.spec,tracking.spec,replay,report}.js, tests/fixtures/tracking, README.md, docs/development.md
+  Functions: runCase(), replay(), errorPx(), summarize(), writeReport()
 
 - [done] 049-tracking-motion — Preserve full live motion (2026-12-12) — Owner: agent
   Type: bugfix

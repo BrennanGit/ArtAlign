@@ -30,7 +30,8 @@ The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project 
 - `src/geometry.js`: pure homography, corner ordering, and quad validation.
 - `src/canonical.js`: rebuild-on-change flat layer compositor and editing hit geometry.
 - `src/renderer.js`: shared WebGL still/video background and perspective projection.
-- `src/cv.js`: OpenCV loading, quad detection, and inverse rectification.
+- `src/cv.js` loads OpenCV, coordinates detection, tracks the painting and rectifies captures. The detected frame seeds live optical flow. Capture uses unsmoothed corners.
+- `src/cv-worker.js` estimates the initial quad in a disposable worker. `src/cv-edges.js` checks nearby colour boundaries during live tracking.
 - `src/app.js`: interaction modes, project lifetime, save triggers and UI state.
 
 ## Rendering Contract

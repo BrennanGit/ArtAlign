@@ -7,6 +7,7 @@
     "dev": "python3 -m http.server 8080 --bind 127.0.0.1",
     "browser:setup": "node scripts/browser.mjs setup",
     "browser": "node scripts/browser.mjs cli",
+    "benchmark": "node scripts/browser.mjs benchmark",
     "test:browser": "node scripts/browser.mjs test",
     "test:report": "node scripts/browser.mjs report",
     "check": "npm test && npm run test:browser"

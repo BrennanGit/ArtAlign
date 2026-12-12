@@ -4,4 +4,4 @@ test-results/
 playwright-report/
 .playwright-cli/
 .playwright/
-
+tracking_samples/
