@@ -1,7 +1,7 @@
 # Tracking Meta Index
 
 - Index created: {YYYY-MM-DD}
-- Last updated: 2026-09-24 UTC
+- Last updated: 2026-12-12 UTC
 
 ---
 
@@ -21,6 +21,11 @@
 
 ---
 ## Tasks
+
+- [done] 043-local-browser-loop — Local browser development loop (2026-12-12) — Owner: agent
+  Type: tooling
+  Files: package.json, package-lock.json, scripts/browser.mjs, playwright.config.js, tests/browser/smoke.spec.js, tests/fixtures/reference.png, .gitignore, AGENTS.md, docs/development.md, README.md, MODEL_HANDOFF.md
+  Functions: local server, browser CLI, browser smoke verification
 
 - [done] 042-transform-selection-slot — Transform Selection Slot (2026-09-24) — Owner: agent
   Type: feature

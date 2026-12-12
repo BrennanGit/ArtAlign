@@ -51,6 +51,11 @@ Photo detection reports its confidence in the workflow status and rejects weak c
 
 ## Tests
 
+For the local agent browser loop, setup instructions and screenshots/traces,
+see [Development](docs/development.md). `npm run test:browser` runs desktop and
+phone-sized Chromium smoke checks; `npm run browser -- open http://127.0.0.1:8080`
+provides interactive browser automation while `npm run dev` is running.
+
 ```sh
 npm test
 ```

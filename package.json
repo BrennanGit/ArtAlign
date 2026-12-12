@@ -3,6 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "dev": "python3 -m http.server 8080 --bind 127.0.0.1",
+    "browser:setup": "node scripts/browser.mjs setup",
+    "browser": "node scripts/browser.mjs cli",
+    "test:browser": "node scripts/browser.mjs test",
+    "test:report": "node scripts/browser.mjs report",
+    "check": "npm test && npm run test:browser"
+  },
+  "devDependencies": {
+    "@playwright/cli": "0.1.26",
+    "@playwright/test": "1.66.0"
   }
 }
