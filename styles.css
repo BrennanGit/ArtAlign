@@ -70,7 +70,10 @@ button svg, .fixed-layer svg { width: 20px; height: 20px; fill: none; stroke: cu
 .icon-button { width: 42px; min-width: 42px; display: inline-grid; place-items: center; padding: 0; font-size: 22px; }
 .icon-button.active { border-color: var(--accent); color: var(--accent-dark); }
 .project-name { overflow: hidden; border: 0; background: transparent; font-family: Georgia, serif; font-size: 20px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.save-state { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.save-state { border: 0; background: transparent; padding: 0; margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.save-state:disabled { opacity: 1; }
+.save-state.warning, #storageWarning { color: var(--accent-dark); font-weight: bold; }
+.save-state:enabled { text-decoration: underline; }
 .header-tools { position: relative; display: flex; flex: 0 0 auto; gap: 6px; margin-left: auto; }
 .header-tools .icon-button { width: 38px; min-width: 38px; }
 .view-menu { position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: 208px; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); }
@@ -185,7 +188,7 @@ dialog input, dialog select { min-height: 34px; padding: 0 8px; border: 1px soli
   .projects-header .source-link { position: absolute; top: 0; right: 0; }
   .project-list { grid-template-columns: 1fr; }
   .app-header { padding-top: max(8px, env(safe-area-inset-top)); height: calc(58px + env(safe-area-inset-top)); }
-  .save-state { display: none; }
+  .save-state:not(.warning) { display: none; }
   .work-area { height: calc(100dvh - 58px - env(safe-area-inset-top)); }
   .inspector { top: auto; right: 8px; bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px)); width: calc(100vw - 16px); height: auto; max-height: max(30dvh, 168px); padding-bottom: calc(10px + env(safe-area-inset-bottom)); transform: translate(18px, calc(100% + 18px)) scale(.96); transform-origin: bottom right; }
   .layers-button[aria-expanded="true"] { opacity: 0; pointer-events: none; }

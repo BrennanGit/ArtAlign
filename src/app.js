@@ -1,5 +1,6 @@
-import { AssetCache, CanonicalCompositor, layerSourcePoint, referenceBounds, referenceSourcePoint } from "./canonical.js?runtime=5";
-import { CanvasTracker, detectCanvasQuad, rectifySource, trackingScheduleDelay } from "./cv.js?runtime=3";
+import { AssetCache, imageFromBlob } from "./assets.js";
+import { CanonicalCompositor, layerSourcePoint, referenceBounds, referenceSourcePoint } from "./canonical.js?runtime=6";
+import { CanvasTracker, detectCanvasQuad, rectifySource, trackingScheduleDelay } from "./cv.js?runtime=5";
 import { applyLinkedTransform, applyReferenceHandle, clampPoint, gestureFromPointers, nearestCorner, relativePointerSamples, panAndZoomView, panViewByPointer, relativePointer, zoomFocusFromPointer, zoomViewAt } from "./input.js?runtime=5";
 import {
   ASPECT_PRESETS,
@@ -19,11 +20,12 @@ import {
   touchProject,
 } from "./model.js";
 import { ProjectionRenderer } from "./renderer.js";
-import { ProjectHistory } from "./history.js?runtime=2";
+import { ProjectHistory } from "./history.js?runtime=3";
+import { Autosave } from "./autosave.js";
 import { MemoryProjectStore, ProjectStore } from "./store.js";
 
 const elements = Object.fromEntries([...document.querySelectorAll("[id]")].map((element) => [element.id, element]));
-let store = new ProjectStore();
+let store;
 let assetCache;
 let compositor;
 let renderer;
@@ -33,7 +35,8 @@ let projects = [];
 let view = "canonical";
 let background = null;
 let cameraStream = null;
-let saveTimer = 0;
+let cameraRequest = 0;
+let autosave;
 let renderToken = 0;
 let activeCorner = -1;
 let activeStroke = null;
@@ -71,33 +74,34 @@ initialize().catch(showError);
 
 async function initialize() {
   populatePresets();
-  bindEvents();
   try {
+    store = new ProjectStore();
     projects = await store.listProjects();
   } catch {
+    elements.storageWarning.hidden = false;
     store = new MemoryProjectStore();
     projects = await store.listProjects();
   }
-  assetCache = new AssetCache(store);
-  compositor = new CanonicalCompositor(assetCache);
   try {
     renderer = new ProjectionRenderer(elements.projectionCanvas);
   } catch (error) {
     elements.trackingLabel.textContent = error.message;
   }
+  bindEvents();
   renderProjectList();
 }
 
 function bindEvents() {
   elements.newProjectButton.addEventListener("click", () => elements.projectDialog.showModal());
-  elements.projectForm.addEventListener("submit", createProjectFromForm);
+  elements.projectForm.addEventListener("submit", (event) => createProjectFromForm(event).catch(showError));
   elements.cancelProjectButton.addEventListener("click", () => elements.projectDialog.close());
   elements.projectForm.elements.preset.addEventListener("change", applyPreset);
   elements.projectForm.elements.ratioWidth.addEventListener("input", markPresetCustom);
   elements.projectForm.elements.ratioHeight.addEventListener("input", markPresetCustom);
   elements.addReferenceButton.addEventListener("click", () => elements.referenceInput.click());
-  elements.projectList.addEventListener("click", handleProjectListClick);
-  elements.backButton.addEventListener("click", closeProject);
+  elements.projectList.addEventListener("click", (event) => handleProjectListClick(event).catch(showError));
+  elements.backButton.addEventListener("click", () => closeProject().catch(showError));
+  elements.saveState.addEventListener("click", saveNow);
   elements.projectName.addEventListener("click", renameProject);
   elements.undoButton.addEventListener("click", () => restoreHistory("undo").catch(showError));
   elements.redoButton.addEventListener("click", () => restoreHistory("redo").catch(showError));
@@ -116,11 +120,11 @@ function bindEvents() {
   elements.cancelCanvasSizeButton.addEventListener("click", () => elements.canvasSizeDialog.close());
   elements.finishModeButton.addEventListener("click", () => finishCurrentMode().catch(showError));
   elements.layersButton.addEventListener("click", toggleLayerPanel);
-  elements.layerDialog.addEventListener("click", handleLayerTypeClick);
+  elements.layerDialog.addEventListener("click", (event) => handleLayerTypeClick(event).catch(showError));
   elements.cancelLayerButton.addEventListener("click", () => elements.layerDialog.close());
-  elements.referenceInput.addEventListener("change", importReferences);
-  elements.photoInput.addEventListener("change", importPhoto);
-  elements.inspector.addEventListener("click", handleInspectorClick);
+  elements.referenceInput.addEventListener("change", (event) => importReferences(event).catch(showError));
+  elements.photoInput.addEventListener("change", (event) => importPhoto(event).catch(showError));
+  elements.inspector.addEventListener("click", (event) => handleInspectorClick(event).catch(showError));
   elements.inspector.addEventListener("input", handleInspectorInput);
   elements.inspector.addEventListener("change", handleInspectorChange);
   elements.inspector.addEventListener("keydown", handleInspectorKeyDown);
@@ -136,7 +140,7 @@ function bindEvents() {
   elements.viewportPanel.addEventListener("wheel", wheelZoom, { passive: false });
   window.addEventListener("resize", drawInteraction);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && project) saveNow();
+    if (document.hidden && project && !elements.workspaceView.inert) saveNow();
   });
 }
 
@@ -217,31 +221,71 @@ async function handleProjectListClick(event) {
 }
 
 async function openProject(id) {
-  project = await store.getProject(id);
+  const opened = await store.getProject(id);
+  if (project) return;
+  project = opened;
   if (!project) return;
   editingLayerId = null;
   closeLayerPanel();
+  assetCache = new AssetCache(store);
+  compositor = new CanonicalCompositor(assetCache);
+  autosave = new Autosave(() => assetCache.save(project), reportSave);
+  reportSave("saving");
   project.lastOpenedAt = new Date().toISOString();
   elements.projectsView.hidden = true;
   elements.workspaceView.hidden = false;
   elements.projectName.textContent = project.name;
   const savedView = project.workspaceView ?? (project.source.kind === "still" ? "photo" : "canonical");
-  await setView(savedView === "live" ? "canonical" : savedView);
   history = new ProjectHistory(project);
+  await setView(savedView === "live" ? "canonical" : savedView);
+  if (!isCurrent(opened)) return;
+  if (project.mode === MODES.MASK) await beginMaskSession(selectedLayer());
+  if (!isCurrent(opened)) return;
   updateHistoryButtons();
   await saveNow();
 }
 
 async function closeProject() {
+  if (!project || elements.workspaceView.inert) return;
+  elements.workspaceView.inert = true;
+  cameraRequest++;
+  canvasDetectionAbort?.abort();
+  rectificationSession?.detectionAbort?.abort();
+  try {
+    if (!await saveNow()) return;
+    projects = await store.listProjects();
+  } finally {
+    elements.workspaceView.inert = false;
+  }
   stopCamera();
   closeLayerPanel();
-  await saveNow();
+  renderToken++;
+  clearTimeout(layerDrag?.holdTimer);
+  cancelAnimationFrame(layerDrag?.edgeFrame);
+  layerDrag = null;
+  autosave.cancelTimer();
+  cancelAnimationFrame(previewFrame);
+  previewFrame = 0;
+  previewDirty = false;
+  rectificationSession = null;
+  maskSession = null;
+  interactionRollback = null;
+  cancelProvisionalInteraction();
+  pointers.clear();
+  navigationPointers.clear();
   linkedLayerIds.clear();
+  pinchStart = photoPanStart = null;
+  suppressEditingUntilPointersClear = false;
+  renamingLayerId = null;
+  background = null;
+  renderer?.setBackground(null);
+  renderer?.setOverlay(null);
+  assetCache.close();
+  compositor = null;
   project = null;
   history = null;
   elements.workspaceView.hidden = true;
   elements.projectsView.hidden = false;
-  projects = await store.listProjects();
   renderProjectList();
 }
 
@@ -253,40 +297,54 @@ async function renameProject() {
   scheduleSave();
 }
 
+function isCurrent(owner) {
+  return project === owner && !elements.workspaceView.inert;
+}
+
 async function importReferences(event) {
+  const owner = project;
   const files = [...event.target.files];
-  let lastItem = null;
+  event.target.value = "";
+  const items = [];
   for (const file of files) {
     const assetId = makeId("asset");
     const image = await imageFromBlob(file);
-    await store.putAsset({ id: assetId, projectId: project.id, blob: file, kind: "reference" });
-    const item = createReferenceItem(assetId, imageDimensions(image), file.name.replace(/\.[^.]+$/, ""));
-    project.referenceGroup.children.push(item);
-    project.activeLayerId = item.id;
-    lastItem = item;
+    const dimensions = imageDimensions(image);
+    image.close?.();
+    if (!isCurrent(owner)) return;
+    await store.putAsset({ id: assetId, projectId: owner.id, blob: file, kind: "reference" });
+    if (!isCurrent(owner)) return;
+    items.push(createReferenceItem(assetId, dimensions, file.name.replace(/\.[^.]+$/, "")));
   }
-  event.target.value = "";
-  if (!lastItem) return;
-  editingLayerId = lastItem.id;
+  if (!items.length) return;
+  project.referenceGroup.children.push(...items);
+  project.activeLayerId = editingLayerId = items.at(-1).id;
   project.mode = MODES.COMPOSE_REFERENCE;
-  await setView("canonical");
-  openLayerPanel();
+  const rendering = setView("canonical");
   scheduleSave();
+  await rendering;
+  if (isCurrent(owner)) openLayerPanel();
 }
 
 async function importPhoto(event) {
+  const owner = project;
   const file = event.target.files[0];
-  if (!file) return;
-  stopCamera();
-  const assetId = makeId("asset");
-  await store.putAsset({ id: assetId, projectId: project.id, blob: file, kind: "photo" });
-  project.source = { kind: "still", assetId };
-  background = await assetCache.get(assetId);
   event.target.value = "";
+  if (!file) return;
+  const assetId = makeId("asset");
+  await store.putAsset({ id: assetId, projectId: owner.id, blob: file, kind: "photo" });
+  if (!isCurrent(owner)) return;
+  const image = await assetCache.get(assetId);
+  if (!isCurrent(owner)) return;
+  if (!image) throw new Error("Could not load photo");
+  stopCamera();
+  project.source = { kind: "still", assetId };
+  background = image;
   project.mode = MODES.EDIT_CORNERS;
-  await setView("photo");
-  await redetectCanvas();
+  const rendering = setView("photo");
   scheduleSave();
+  await rendering;
+  if (isCurrent(owner) && background === image && view === "photo") await redetectCanvas();
 }
 
 async function setView(nextView) {
@@ -296,7 +354,10 @@ async function setView(nextView) {
     canvasDetectionAbort = null;
   }
   if (nextView === "canonical") clearOpenCvIssue();
-  if (nextView !== "live" && cameraStream) stopCamera();
+  if (nextView !== "live") {
+    cameraRequest++;
+    if (cameraStream) stopCamera();
+  }
   view = nextView;
   project.workspaceView = nextView;
   const canonical = view === "canonical";
@@ -307,11 +368,16 @@ async function setView(nextView) {
     elements.stage.style.setProperty("--stage-ratio", dimensions.width / dimensions.height);
     elements.trackingLabel.textContent = rectificationSession ? "Adjust the source image corners" : "Canonical canvas";
   } else {
-    if (view === "photo" && !background && project.source.assetId) background = await assetCache.get(project.source.assetId);
+    if (view === "photo" && !background && project.source.assetId) {
+      const owner = project;
+      const image = await assetCache.get(project.source.assetId);
+      if (!isCurrent(owner) || view !== "photo") return;
+      background = image;
+    }
     const dimensions = imageDimensions(view === "live" ? elements.cameraVideo : background);
     elements.stage.style.setProperty("--stage-ratio", dimensions.width / dimensions.height || 1);
     renderer?.setBackground(view === "live" ? elements.cameraVideo : background);
-    renderer?.setProjection(project.projection.quad);
+    renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
     if (view === "live") renderer?.start();
     elements.trackingLabel.textContent = project.projection.tracking === "tracking" ? "Tracking canvas" : "Manual corners";
   }
@@ -330,7 +396,9 @@ function setViewMenuOpen(open) {
 
 async function exportCanvas() {
   setViewMenuOpen(false);
+  const owner = project;
   const overlay = await new CanonicalCompositor(assetCache).rebuild(project);
+  if (!isCurrent(owner)) return;
   const canvas = document.createElement("canvas");
   canvas.width = overlay.width;
   canvas.height = overlay.height;
@@ -339,6 +407,7 @@ async function exportCanvas() {
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(overlay, 0, 0);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!isCurrent(owner)) return;
   if (!blob) throw new Error("Canvas image could not be created");
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -541,6 +610,7 @@ async function handleInspectorClick(event) {
   if (action === "cancel-reference-rectification") return finishReferenceRectification(false);
   if (action === "redetect") return redetectCanvas();
   if (action === "edit-corners") {
+    canvasDetectionAbort?.abort();
     if (view === "live") stopLiveTracking();
     project.mode = MODES.EDIT_CORNERS;
     elements.trackingLabel.textContent = "Manual corners";
@@ -921,8 +991,10 @@ async function returnToCanvas() {
 async function startCamera() {
   if (!navigator.mediaDevices?.getUserMedia) return showError(new Error("Camera access is unavailable. Use Photo instead."));
   stopCamera();
+  const request = cameraRequest;
+  const owner = project;
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: "environment" },
         width: { ideal: 1280, max: 1920 },
@@ -930,14 +1002,25 @@ async function startCamera() {
       },
       audio: false,
     });
-    elements.cameraVideo.srcObject = cameraStream;
+    if (cameraRequest !== request || !isCurrent(owner)) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    cameraStream = stream;
+    elements.cameraVideo.srcObject = stream;
     await elements.cameraVideo.play();
+    if (cameraRequest !== request || !isCurrent(owner)) {
+      if (stream === cameraStream) stopCamera();
+      return;
+    }
     background = elements.cameraVideo;
     project.source = { kind: "live", assetId: null };
     project.mode = MODES.EDIT_CORNERS;
     await setView("live");
-    await redetectCanvas();
+    if (request === cameraRequest && isCurrent(owner)) await redetectCanvas();
   } catch (error) {
+    if (cameraRequest !== request) return;
+    stopCamera();
     showError(new Error(`Camera could not start: ${error.message}`));
   }
 }
@@ -977,9 +1060,9 @@ async function redetectCanvas() {
     renderer?.setProjection(result.quad, OVERLAY_OPACITY);
     drawInteraction();
     scheduleSave();
-    if (view === "live") await startLiveTracking(source, result.quad);
+    if (view === "live") await startLiveTracking(source, result.quad, detectionAbort.signal);
   } catch (error) {
-    if (error.name === "AbortError" || view !== detectionView) return;
+    if (error.name === "AbortError" || detectionAbort.signal.aborted || view !== detectionView) return;
     project.projection.tracking = view === "live" ? "searching" : "manual";
     project.projection.confidence = 0;
     const noUsableCanvas = error.message.includes("No plausible canvas") || error.message.includes("Canvas candidate was too weak");
@@ -1004,15 +1087,17 @@ async function redetectCanvas() {
   }
 }
 
-async function startLiveTracking(source, quad) {
-  canvasTracker = new CanvasTracker();
-  const featureCount = await canvasTracker.initialize(source, quad);
-  if (featureCount < 8) {
-    canvasTracker.dispose();
-    canvasTracker = null;
-    throw new Error("Not enough image detail to track the canvas");
+async function startLiveTracking(source, quad, signal) {
+  const tracker = new CanvasTracker();
+  try {
+    const featureCount = await tracker.initialize(source, quad);
+    if (signal.aborted) return;
+    if (featureCount < 8) throw new Error("Not enough image detail to track the canvas");
+    canvasTracker = tracker;
+    queueTrackingFrame();
+  } finally {
+    if (canvasTracker !== tracker) tracker.dispose();
   }
-  queueTrackingFrame();
 }
 
 function queueTrackingFrame(delay = 0) {
@@ -1112,6 +1197,7 @@ function stopLiveTracking() {
 
 async function capturePainting() {
   if (captureInProgress) return;
+  const owner = project;
   const sourceView = view;
   const source = sourceView === "live" ? freezeVideoFrame(elements.cameraVideo) : background;
   if (!source) return;
@@ -1120,9 +1206,12 @@ async function capturePainting() {
   elements.trackingLabel.textContent = "Rectifying capture...";
   try {
     const { width, height } = project.canvas.resolution;
-    const blob = await rectifySource(source, project.projection.quad, width, height);
+    const quad = sourceView === "live" && canvasTracker ? canvasTracker.rawQuad : project.projection.quad;
+    const blob = await rectifySource(source, quad, width, height);
+    if (!isCurrent(owner) || view !== sourceView) return;
     const assetId = makeId("asset");
-    await store.putAsset({ id: assetId, projectId: project.id, blob, kind: "capture" });
+    await store.putAsset({ id: assetId, projectId: owner.id, blob, kind: "capture" });
+    if (!isCurrent(owner) || view !== sourceView) return;
     const layerPrefix = sourceView === "photo" ? "Photo" : "Capture";
     const captureNumber = project.layers.filter((layer) => layer.kind === "capture" && layer.name.startsWith(layerPrefix)).length + 1;
     const capture = createCaptureLayer(assetId, `${layerPrefix} ${String(captureNumber).padStart(2, "0")}`, { width, height });
@@ -1131,7 +1220,7 @@ async function capturePainting() {
     stopCamera();
     project.mode = MODES.VIEW;
     await setView("canonical");
-    await saveNow();
+    if (isCurrent(owner)) await saveNow();
   } catch (error) {
     showError(new Error(`Capture could not be rectified: ${error.message}`));
   } finally {
@@ -1144,6 +1233,7 @@ async function beginReferenceRectification(layer) {
   const sourceAssetId = layer.sourceAssetId ?? layer.assetId;
   layer.sourceAssetId = sourceAssetId;
   const image = await assetCache.get(sourceAssetId);
+  if (!project || layer !== selectedLayer()) return;
   if (!image) return showError(new Error("The original reference image is unavailable"));
   rectificationSession = { layerId: layer.id, image, quad: defaultQuad() };
   project.mode = MODES.EDIT_CORNERS;
@@ -1175,21 +1265,25 @@ async function redetectReference() {
 
 async function applyReferenceRectification() {
   if (!rectificationSession) return;
-  const layer = findLayer(rectificationSession.layerId);
+  const owner = project;
+  const session = rectificationSession;
+  const layer = findLayer(session.layerId);
   if (!layer) return finishReferenceRectification(false);
   elements.trackingLabel.textContent = "Rectifying reference...";
   try {
     const { width, height } = project.canvas.resolution;
     const blob = await rectifySource(rectificationSession.image, rectificationSession.quad, width, height);
+    if (!isCurrent(owner) || session !== rectificationSession) return;
     const assetId = makeId("asset");
-    await store.putAsset({ id: assetId, projectId: project.id, blob, kind: "rectified-reference" });
+    await store.putAsset({ id: assetId, projectId: owner.id, blob, kind: "rectified-reference" });
+    if (!isCurrent(owner) || session !== rectificationSession) return;
     layer.maskAssetId = null;
     layer.assetId = assetId;
     layer.dimensions = { width, height };
     rectificationSession = null;
     project.mode = MODES.COMPOSE_REFERENCE;
     await setView("canonical");
-    await saveNow();
+    if (isCurrent(owner)) await saveNow();
   } catch (error) {
     showError(new Error(`Reference could not be rectified: ${error.message}`));
   }
@@ -1213,6 +1307,7 @@ function freezeVideoFrame(video) {
 }
 
 function stopCamera() {
+  cameraRequest++;
   stopLiveTracking();
   renderer?.stop();
   cameraStream?.getTracks().forEach((track) => track.stop());
@@ -1480,6 +1575,7 @@ async function beginMaskSession(layer) {
   context.fillRect(0, 0, canvas.width, canvas.height);
   if (layer.maskAssetId) {
     const existing = await assetCache.get(layer.maskAssetId);
+    if (!project || layer !== selectedLayer()) return;
     if (existing) context.drawImage(existing, 0, 0, canvas.width, canvas.height);
   }
   maskSession = { layerId: layer.id, canvas, context, lastPoint: null };
@@ -1540,8 +1636,7 @@ async function persistMask() {
   if (!maskSession) return;
   const layer = findLayer(maskSession.layerId);
   const assetId = makeId("mask");
-  const blob = await canvasBlob(maskSession.canvas);
-  await store.putAsset({ id: assetId, projectId: project.id, blob, kind: "mask" });
+  assetCache.stageMask(assetId, maskSession.canvas);
   layer.maskAssetId = assetId;
   scheduleSave();
   await refresh();
@@ -1558,6 +1653,7 @@ async function resetMask() {
 async function pickLayerColour(point) {
   const layer = selectedLayer();
   const image = await assetCache.get(layer.assetId);
+  if (!project || layer !== selectedLayer() || !image) return;
   const sample = maskPoint(point, layer);
   if (!insideUnit(sample)) return;
   const canvas = document.createElement("canvas");
@@ -1806,22 +1902,30 @@ function findLayer(id) {
 }
 
 function scheduleSave(group = null) {
-  if (!project) return;
+  if (!project || elements.workspaceView.inert) return;
   history?.record(project, group);
   updateHistoryButtons();
   touchProject(project);
-  elements.saveState.textContent = "Saving...";
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(saveNow, 350);
+  autosave.schedule();
 }
 
-async function saveNow() {
-  clearTimeout(saveTimer);
-  if (!project) return;
+function saveNow() {
+  if (!project) return false;
   history?.record(project);
   updateHistoryButtons();
-  await store.saveProject(project);
-  elements.saveState.textContent = "Saved locally";
+  return autosave.flush();
+}
+
+function reportSave(state, error) {
+  const button = elements.saveState;
+  const failed = state === "failed";
+  const temporary = store instanceof MemoryProjectStore;
+  button.disabled = !failed;
+  button.classList.toggle("warning", failed || temporary);
+  button.title = failed ? "Retry saving changes" : "";
+  button.textContent = failed
+    ? error?.name === "QuotaExceededError" ? "Storage full" : "Save failed"
+    : temporary ? "Session only" : state === "saved" ? "Saved locally" : "Saving...";
 }
 
 function updateHistoryButtons() {
@@ -1833,12 +1937,12 @@ async function restoreHistory(direction) {
   if (!project || !history) return;
   const restored = history[direction]();
   if (!restored) return;
-  clearTimeout(saveTimer);
+  autosave.cancelTimer();
   canvasDetectionAbort?.abort();
   rectificationSession?.detectionAbort?.abort();
   rectificationSession = null;
-  maskSession = null;
   cancelProvisionalInteraction();
+  maskSession = null;
   linkedLayerIds.clear();
   pointers.clear();
   navigationPointers.clear();
@@ -1848,9 +1952,12 @@ async function restoreHistory(direction) {
   editingLayerId = findLayer(project.activeLayerId)?.id ?? null;
   elements.projectName.textContent = project.name;
   background = null;
+  const owner = project;
   const restoredView = project.workspaceView === "live" && !cameraStream ? "canonical" : project.workspaceView ?? "canonical";
   await setView(restoredView);
+  if (!isCurrent(owner)) return;
   if (project.mode === MODES.MASK && isRasterLayer(selectedLayer())) await beginMaskSession(selectedLayer());
+  if (!isCurrent(owner)) return;
   applyCanvasView();
   updateHistoryButtons();
   touchProject(project);
@@ -1859,7 +1966,7 @@ async function restoreHistory(direction) {
 
 function showError(error) {
   console.error(error);
-  elements.trackingLabel.textContent = error.message;
+  alert(error?.message || "The operation could not be completed.");
 }
 
 function setOpenCvIssue(message, detail = message) {
@@ -1879,17 +1986,6 @@ function reportOpenCvIssue(message, error) {
   setOpenCvIssue(message, error?.message || String(error || message));
 }
 
-function imageFromBlob(blob) {
-  if (globalThis.createImageBitmap) return createImageBitmap(blob, { imageOrientation: "from-image" });
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const url = URL.createObjectURL(blob);
-    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-    image.onerror = reject;
-    image.src = url;
-  });
-}
-
 function imageDimensions(source) {
   return {
     width: source?.videoWidth || source?.naturalWidth || source?.width || 1,
@@ -1900,9 +1996,6 @@ function imageDimensions(source) {
 function roundedRatio(value) { return Number(value.toFixed(4)); }
 function isRasterLayer(layer) { return layer?.kind === "reference-item" || layer?.kind === "capture"; }
 function insideUnit(point) { return point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1; }
-function canvasBlob(canvas) {
-  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Could not encode mask")), "image/png"));
-}
 function titleCase(value) { return value.replaceAll("-", " ").replace(/^./, (letter) => letter.toUpperCase()); }
 function formatDate(value) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value)); }
 function rgbToHex(rgb) { return `#${rgb.map((value) => value.toString(16).padStart(2, "0")).join("")}`; }

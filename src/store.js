@@ -20,7 +20,9 @@ export class ProjectStore {
 
   async saveProject(project) {
     const database = await this.#database();
-    await request(database.transaction("projects", "readwrite").objectStore("projects").put(project));
+    const transaction = database.transaction("projects", "readwrite");
+    transaction.objectStore("projects").put(project);
+    await transactionDone(transaction);
     return project;
   }
 
@@ -29,15 +31,19 @@ export class ProjectStore {
     const transaction = database.transaction(["projects", "assets"], "readwrite");
     transaction.objectStore("projects").delete(id);
     const assetIndex = transaction.objectStore("assets").index("projectId");
-    const assetKeys = await request(assetIndex.getAllKeys(id));
-    for (const key of assetKeys) transaction.objectStore("assets").delete(key);
+    const assetKeys = assetIndex.getAllKeys(id);
+    assetKeys.onsuccess = () => {
+      for (const key of assetKeys.result) transaction.objectStore("assets").delete(key);
+    };
     await transactionDone(transaction);
   }
 
   async putAsset({ id, projectId, blob, kind = "image" }) {
     const database = await this.#database();
     const record = { id, projectId, blob, kind, updatedAt: new Date().toISOString() };
-    await request(database.transaction("assets", "readwrite").objectStore("assets").put(record));
+    const transaction = database.transaction("assets", "readwrite");
+    transaction.objectStore("assets").put(record);
+    await transactionDone(transaction);
     return id;
   }
 
@@ -49,7 +55,9 @@ export class ProjectStore {
 
   async deleteAsset(id) {
     const database = await this.#database();
-    await request(database.transaction("assets", "readwrite").objectStore("assets").delete(id));
+    const transaction = database.transaction("assets", "readwrite");
+    transaction.objectStore("assets").delete(id);
+    await transactionDone(transaction);
   }
 
   async #database() {
@@ -128,8 +136,7 @@ function request(idbRequest) {
 function transactionDone(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = resolve;
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error ?? new DOMException("Storage transaction aborted", "AbortError"));
   });
 }
 

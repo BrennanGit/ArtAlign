@@ -1,7 +1,7 @@
 # Tracking Meta Index
 
 - Index created: {YYYY-MM-DD}
-- Last updated: 2026-12-12 UTC
+- Last updated: 2026-12-12 19:18 UTC
 
 ---
 
@@ -21,6 +21,36 @@
 
 ---
 ## Tasks
+
+- [done] 049-tracking-motion — Preserve full live motion (2026-12-12) — Owner: agent
+  Type: bugfix
+  Files: src/cv.js, src/app.js, index.html, tests/browser/tracking.spec.js, opencv_tracking.md, docs/development.md, README.md
+  Functions: CanvasTracker.initialize(), CanvasTracker.track(), CanvasTracker.dispose(), capturePainting()
+
+- [done] 048-tracking-research — Tracking options and evaluation (2026-12-12) — Owner: agent
+  Type: research
+  Files: opencv_tracking.md, README.md
+  Functions: detectCanvasQuad(), CanvasTracker.track(), trackLiveFrame()
+
+- [done] 047-current-spec — Reconcile specification and verification guidance (2026-12-12) — Owner: agent
+  Type: docs
+  Files: spec.md, docs/development.md, .tracking/architecture.md, README.md
+  Functions: n/a
+
+- [done] 046-composition — Measure and improve editing responsiveness (2026-12-12) — Owner: agent
+  Type: refactor
+  Files: src/canonical.js, src/history.js, src/app.js, tests/history.test.mjs, tests/canvas-resize.test.mjs, tests/browser/composition.spec.js, docs/development.md
+  Functions: CanonicalCompositor.rebuild(), drawSurroundings(), snapshot()
+
+- [done] 045-project-lifetime — Isolate project work and release resources (2026-12-12) — Owner: agent
+  Type: bugfix
+  Files: src/app.js, src/canonical.js, src/assets.js, src/cv.js, tests/browser/lifetime.spec.js
+  Functions: importReferences(), importPhoto(), startCamera(), closeProject(), persistMask(), AssetCache.get(), rectifySource()
+
+- [done] 044-reliable-saves — Durable saves and visible failures (2026-12-12) — Owner: agent
+  Type: bugfix
+  Files: src/store.js, src/autosave.js, src/app.js, index.html, styles.css, README.md, tests/browser/storage.spec.js
+  Functions: saveProject(), putAsset(), deleteAsset(), deleteProject(), scheduleSave(), saveNow(), closeProject()
 
 - [done] 043-local-browser-loop — Local browser development loop (2026-12-12) — Owner: agent
   Type: tooling

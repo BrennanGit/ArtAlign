@@ -14,6 +14,8 @@ python3 -m http.server 8080
 
 Open `http://localhost:8080`. Projects and image assets are stored locally in IndexedDB and are not uploaded.
 
+If storage is unavailable at startup, **Session only** means projects disappear on reload or tab close. Download a PNG before leaving. If **Storage full** or **Save failed** appears, keep the tab open, free space if necessary and tap the warning to retry. Back to projects retries the save and keeps the workspace open if it fails. A PNG preserves the visible painting, not editable layers.
+
 ## Workflow
 
 1. Create a project with the physical canvas width and height. Use **Canvas size** in the view menu to change them later; the plane grows or shrinks around the center while existing references, captures, and strokes keep their physical positions and sizes. Guides divide the new plane.
@@ -44,6 +46,8 @@ Reference **Rectify** is intended for photographs of physical prints or pages. I
 OpenCV 4.13 is loaded from the pinned official OpenCV URL when detection or tracking is first used. Automatic contour detection waits for the asynchronous runtime inside a disposable, versioned Web Worker so OpenCV cannot block the interface. Rectification uses WebGL and does not require OpenCV. If OpenCV cannot load, still/manual corner workflows remain available. For fully offline deployment, vendor the same OpenCV prebuilt and update `OPEN_CV_URL` in `src/cv.js`.
 
 Live optical-flow sampling uses the main-thread OpenCV runtime, is capped at a responsive cadence, and automatically pauses in manual-corner mode if a device exceeds the processing budget.
+
+Live tracking preserves the full measured motion between samples. The overlay smooths its movement and catches up when the phone stops. During automatic tracking, Capture painting uses the latest unsmoothed corners. Hold the phone steady for capture because the video can advance between samples.
 
 When OpenCV reports a detection or tracking problem, an issue chip appears in the lower-left of the viewport with a concise action and the full runtime detail available on hover.
 

@@ -18,22 +18,32 @@ Reference transforms and the project homography must never be merged in persiste
 - **Raw stage-relative coordinates** convert viewport input into the stage's normalized coordinate system without clamping. Navigation uses these coordinates so wheel and pinch zoom preserve the actual focus point even when it is outside the canvas.
 - **Editing coordinates** stay raw for drawing strokes, including coalesced samples, so source points outside the plane can be transformed onto it later. Mask and corner edits clamp to `[0, 1]`. Corner hit testing uses the raw point first, so a handle's generous local circular target cannot extend across unrelated field space.
 
-The stage view transform (`panX`, `panY`, and `zoom`) is a transient navigation transform applied to the rendered stage. It does not alter canonical content, homography data, or source raster coordinates.
+The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project and excluded from undo history. It is a navigation transform applied to the rendered stage. It does not alter canonical content, homography data, or source raster coordinates.
 
 ## Runtime Boundaries
 
 - `src/model.js`: serializable project and layer contracts.
 - `src/store.js`: IndexedDB metadata/assets with blobs stored independently.
+- `src/autosave.js` orders writes and reports only the latest revision.
+- `src/assets.js` owns the open project's decoded images and pending mask versions.
+- `src/history.js` records bounded JSON snapshots without navigation or timestamps.
 - `src/geometry.js`: pure homography, corner ordering, and quad validation.
 - `src/canonical.js`: rebuild-on-change flat layer compositor and editing hit geometry.
 - `src/renderer.js`: shared WebGL still/video background and perspective projection.
 - `src/cv.js`: OpenCV loading, quad detection, and inverse rectification.
-- `src/app.js`: explicit interaction modes, workflows, autosave, and responsive UI state.
+- `src/app.js`: interaction modes, project lifetime, save triggers and UI state.
 
 ## Rendering Contract
 
-The canonical compositor produces one flat transparent texture. `ProjectionRenderer` inverse-maps display pixels through the current homography and blends that texture over a static image or current video frame. Changing camera geometry does not rebuild canonical content. Off-canvas drawing strokes remain in their layer source raster for future transforms; the canonical viewport previews them in the surrounding field, outside the exported/projection texture.
+The canonical compositor resolves visible rasters before painting, skips superseded builds and clears its reusable reference canvas on every use. It produces one flat transparent texture. `ProjectionRenderer` inverse-maps display pixels through the current homography and blends that texture over a static image or current video frame. Changing camera geometry does not rebuild canonical content. Off-canvas drawing strokes remain in their layer source raster for future transforms; the canonical viewport previews them in the surrounding field, outside the exported/projection texture.
 
 ## Persistence Contract
 
 Project JSON contains asset IDs only. Source images and generated masks/captures live in the IndexedDB `assets` store. Metadata autosave never rewrites blobs.
+
+Writes resolve on IndexedDB transaction completion. Each mask stroke stages an
+immutable canvas version for history. The save queue writes pending masks before
+metadata and retains failed versions for retry. A failed close leaves the editor
+open. If initial storage access fails the UI explicitly identifies session-only
+memory storage. The version 1 schema is unchanged. Deleting a project removes its
+metadata and assets together, including unreferenced versions.

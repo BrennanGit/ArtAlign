@@ -1,4 +1,4 @@
-# Painting Proportion Overlay App — Technical Spec
+# ArtAlign — Technical Spec
 
 ## 1. Purpose
 
@@ -25,7 +25,10 @@ The central idea is to maintain a **canonical flat representation of the paintin
 
 ## 2. Core Geometry
 
-There are three main coordinate spaces:
+Keep four spaces distinct. Source pixels belong to each image. Layer transforms
+place content in the canonical plane. The project homography maps this plane to
+the observed photo or camera frame. A separate view transform places the active
+stage in the viewport, including the surrounding field.
 
     Reference image(s)
           ↓
@@ -48,7 +51,7 @@ Persistent content lives here:
 - scribble layers
 - guides
 
-Use normalised coordinates where practical:
+The visible plane has normalised bounds. Drawing source points may extend beyond them.
 
     x: 0..1
     y: 0..1
@@ -62,7 +65,7 @@ Provide:
 - preset dropdown
 - editable width / height ratio fields
 
-Suggested presets:
+Available presets
 
 - Custom
 - 1:1
@@ -79,7 +82,10 @@ Selecting a preset fills the ratio fields.
 
 Editing either field manually switches to `Custom`.
 
-Physical units are not required because only the ratio matters geometrically.
+Enter dimensions in consistent units. **Canvas size** changes the plane about
+its centre. Existing references, strokes and captures retain physical size and
+position, and guides divide the resized plane. Changing both dimensions by the
+same factor can therefore affect the composition even if the ratio is unchanged.
 
 ### Perspective transform
 
@@ -100,20 +106,23 @@ We need both directions:
 
 ### Interaction and viewport coordinates
 
-The painting field is larger than the canonical canvas when the canvas is zoomed or
-panned. Pointer input therefore has two normalized forms:
+The painting field can extend outside the displayed stage. Map pointer input according to the active tool.
 
 - **Raw stage-relative coordinates** are derived from the pointer's position in the
     viewport and may be less than `0` or greater than `1`. Wheel and pinch navigation
     use these coordinates so zoom remains focused on the actual pointer or pinch
     midpoint, including outside the canvas.
-- **Clamped canonical coordinates** constrain each axis to `0..1`. Drawing, masking,
-    corner movement, and other edits use these coordinates so persistent canvas data
-    remains inside the canonical surface.
+- **Drawing and transform inputs** also use raw stage-relative positions.
+  Map pen, straight line and eraser points through the inverse drawing-layer
+  transform, including coalesced samples and the final line endpoint. Retain
+  source points outside `[0, 1]` so later transforms can bring them onto the plane.
+- **Bounded edits** clamp mask and corner pointer samples to `[0, 1]` in the
+  active stage. Map mask samples back into raster coordinates. A projection
+  corner belongs to the observed image and a rectification corner to the source.
 
 Corner handles are selected using distance from the raw pointer position, with a
 finite local circular hit radius. The selected corner is then moved using the
-clamped coordinate; a pointer far outside the canvas must not select a corner merely
+clamped coordinate. A pointer far outside the canvas must not select a corner merely
 because its position clamps to an edge.
 
 The view transform used for navigation is stored separately as `panX`, `panY`, and
@@ -122,7 +131,7 @@ geometry or the project homography.
 
 Two-finger parallel movement pans the viewport in every view, and midpoint
 movement can be combined with pinch zoom. A single-pointer drag pans only in
-Photo view; in canonical editing views it remains available for the active tool.
+Photo view outside corner editing. In canonical editing views it operates the active tool.
 
 ---
 
@@ -137,7 +146,7 @@ User supplies:
 
 The app creates a canonical canvas resolution using that ratio.
 
-A working resolution around 1500–2000 px on the long edge is probably sufficient initially.
+New projects use 1800 pixels on the long edge. The other dimension follows the ratio, rounded to at least one pixel.
 
 
 ### Import reference images
@@ -172,6 +181,7 @@ The app:
 3. shows four draggable corner handles
 4. allows manual correction
 5. rectifies the image into canonical flat space using the known project aspect ratio
+6. keeps the original in `sourceAssetId`, sets `assetId` to the new derivative and clears the old manual mask
 
 
 ### Compose reference
@@ -193,12 +203,9 @@ For the selected reference item, allow:
 - colour key
 - erase / restore mask
 
-Mobile gestures:
-
-- one finger: translate
-- two fingers: scale + rotate
-
-Desktop should provide equivalent mouse interaction.
+Drag inside the selection to translate. Drag the lower-right resize handle to
+scale uniformly or the rotation handle to rotate. These work with one pointer
+on touch and desktop. Two fingers always navigate the viewport (section 29).
 
 Useful controls:
 
@@ -241,8 +248,8 @@ Typical use:
 
 1. Paint.
 2. Open the app.
-3. Choose Photo or Live.
-4. App finds the physical canvas.
+3. Choose **Project onto photo** or **Project onto video** in the header menu.
+4. ArtAlign tries to find the physical canvas.
 5. Correct detected corners if necessary.
 6. Selected canonical layers are projected onto the painting.
 7. Adjust opacity / blend mode / visible layers.
@@ -259,7 +266,7 @@ When desired, the current painting can be captured as another persistent iterati
         ↓
     canonical painting layer
 
-All painting captures therefore remain automatically aligned.
+Alignment depends on the selected corners. Confirm the quad before adding a layer.
 
 Live mode should be thought of generally as:
 
@@ -273,45 +280,16 @@ That supports normal comparison and could later also support a projector/tracing
 
 Use OpenCV.js.
 
-Likely pipeline:
+For each detection the main thread downsamples to at most 480 pixels on
+the long edge and transfers RGBA pixels to a disposable worker. The worker
+uses grayscale, Gaussian blur, Canny, morphological closing, contour retrieval
+and polygon approximation. It filters for plausible convex quadrilaterals
+and ranks by normalised area, aspect agreement and proximity to frame centre.
+This heuristic can select other rectangles.
 
-    source frame
-        ↓
-    downscale
-        ↓
-    grayscale
-        ↓
-    blur
-        ↓
-    edge detection
-        ↓
-    contours
-        ↓
-    polygon approximation
-        ↓
-    score quadrilateral candidates
-
-Relevant functions might include:
-
-    cv.resize()
-    cv.cvtColor()
-    cv.GaussianBlur()
-    cv.Canny()
-    cv.findContours()
-    cv.arcLength()
-    cv.approxPolyDP()
-    cv.contourArea()
-    cv.isContourConvex()
-
-Candidate scoring can consider:
-
-- area
-- convexity
-- rectangularity
-- location in frame
-- edge strength
-- known project aspect ratio
-- proximity to previously tracked canvas position
+Photo and Live reject confidence below 0.2 and keep the previous corners.
+A status chip reports issues. Reference rectification uses its own session
+and accepts a returned quad without the photo confidence threshold.
 
 ### Corner ordering
 
@@ -364,16 +342,10 @@ Process:
 3. compute homography
 4. project selected canonical layers onto the photographed canvas
 
-Controls should include:
-
-- layer opacity/visibility
-- blend mode
-- colour key where applicable
-- mask tools where applicable
-- redetect
-- edit corners
-
-Still mode should use the same projection renderer as live mode.
+The Layers panel offers Redetect, Edit corners and Add photo as layer.
+Layer rows control visibility and opacity. Selecting a layer to edit its
+blend mode, mask or colour key returns to the flat editor. The same WebGL
+renderer projects onto stills and live video.
 
 ---
 
@@ -381,7 +353,7 @@ Still mode should use the same projection renderer as live mode.
 
 Assume the phone is handheld.
 
-The overlay needs to remain visually attached to the physical canvas while the phone:
+The aim is to keep the overlay visually attached to the physical canvas while the phone:
 
 - translates
 - rotates
@@ -422,9 +394,10 @@ Relevant OpenCV.js functionality:
     cv.goodFeaturesToTrack()
     cv.calcOpticalFlowPyrLK()
 
-Track multiple useful features on or around the canvas rather than relying only on four raw corner pixels.
-
-Use those correspondences to update the homography.
+Tracking samples the whole image at up to 320 pixels on the long edge,
+including background features. Pyramidal Lucas–Kanade flow supplies pairs
+to a RANSAC homography estimate. The tracker runs on the main thread with a
+125 ms target interval and at least 80 ms of yield between samples.
 
 ### Tracking confidence
 
@@ -436,13 +409,11 @@ Maintain a confidence value based on things such as:
 - temporal consistency
 - canvas area/shape
 
-If tracking is lost:
-
-- fade or suppress the overlay
-- attempt reacquisition
-- restore the overlay when confidence recovers
-
-Do not allow the overlay to confidently jump onto some unrelated rectangle in the room.
+Confirmed Live tracking draws a dashed cyan quad with translucent fill.
+Below 0.35 confidence the app hides the overlay and retries detection after
+700 ms. A tracking step over 250 ms pauses automatic updates and offers manual
+corners. Redetect restarts acquisition. Manual adjustment and the CV issue
+chip remain available when automatic registration fails.
 
 ### Stabilisation
 
@@ -456,25 +427,9 @@ Avoid excessive smoothing because visible lag while moving the phone will be wor
 
 ## 9. Rendering
 
-Use WebGL as the primary display compositor.
-
-OpenCV should mainly handle:
-
-- canvas detection
-- feature tracking
-- image analysis
-- homography estimation
-- destructive/output-producing image transforms such as rectification
-
-WebGL should mainly handle real-time, non-destructive display operations:
-
-- image/video display
-- perspective projection
-- layer opacity
-- applying masks
-- colour-key evaluation
-- blend modes
-- compositing
+Canvas 2D composes canonical layers, including masks, colour keys, opacity
+and blend modes. WebGL projects the flattened overlay and also rectifies
+stills and frozen video frames. OpenCV handles detection and tracking.
 
 ### Shared live/still renderer
 
@@ -508,51 +463,31 @@ The canonical overlay only needs rebuilding when layer contents or settings chan
 
 ## 10. Rectifying Painting Captures
 
-When a new painting iteration is saved:
-
-1. freeze/capture the current image
-2. detect corners and offer manual correction
-3. apply `H^-1`
-4. generate a flat canonical image
-5. save it as a new painting layer
-
-Relevant OpenCV functions:
-
-    cv.getPerspectiveTransform()
-    cv.warpPerspective()
-
-Display warping can remain WebGL-based.
+**Add photo as layer** and **Capture painting** use the current quad.
+Live capture freezes one frame. To flatten the observed image, the WebGL
+shader visits canonical output pixels and samples the source at `H` applied
+to each point. This implements the inverse warp without a second detection.
+The output is a canonical PNG asset. Temporary GL resources are released
+after encoding. Capture adds a layer and returns to the flat editor.
 
 ---
 
 ## 11. Layer Model
 
-Suggested top-level layer types:
+The fixed Reference group sits below an ordered stack of captures, drawings
+(`scribble`) and guides. Drag a row horizontally for opacity. Swipe vertically
+to scroll. Hold a layer name until highlighted and drag to reorder within
+its collection. A visibility button toggles each layer.
 
-- Reference Group
-- Capture
-- Scribble
-- Guide (for grids and things)
-
-All raster/image layers should share common capabilities where possible.
-
-A generic raster layer may contain roughly:
-
-    {
-        id,
-        name,
-        assetId,
-        visible,
-        opacity,
-        blendMode,
-        mask
-    }
+Raster layers use `assetId`, `dimensions`, `maskAssetId` and `colourKey` in
+addition to identity, name, visibility, opacity and blend mode. Legacy layers
+without a transform use identity placement.
 
 ### Reference Group
 
 The project contains one special `ReferenceGroup`.
 
-Suggested structure:
+Key fields
 
     ReferenceGroup {
         id
@@ -579,7 +514,8 @@ A `ReferenceItem` represents one source image:
 
         opacity
         blendMode
-        mask
+        maskAssetId
+        colourKey
     }
 
 Group-level properties apply to the whole reference composition.
@@ -602,11 +538,12 @@ New iterations become active while older ones remain available.
 
 ### Scribble layers
 
-Prefer storing scribbles as vector strokes rather than permanently rasterising them.
+Drawing layers store vector strokes in their own normalised source coordinates.
 
 Example:
 
     {
+        tool: "pen" | "line" | "eraser",
         points: [{x, y}, ...],
         colour,
         width,
@@ -621,7 +558,10 @@ Advantages:
 - easy deletion
 - can rerender at any resolution
 
-Rasterise scribbles into the canonical overlay texture when required.
+Rasterise strokes with enough room for marks outside the plane. Erasing
+affects only that drawing layer. The canonical editor previews surrounding
+marks outside the stage. Projection and PNG export contain only the part
+inside the current plane.
 
 ### Guide layers
 
@@ -678,7 +618,7 @@ Restore increases opacity.
 
 The manual mask should be stored in the layer's own image coordinate space so it remains attached correctly if that layer is transformed.
 
-For painting layers already occupying canonical canvas space, those layer coordinates naturally correspond to canonical space.
+For captures, invert the layer transform and account for placement on a resized canvas.
 
 ---
 
@@ -692,7 +632,7 @@ Workflow:
 2. Activate eyedropper.
 3. That layer is presented with full opacity and all other layers hidden.
 4. Tap a colour in that layer.
-5. Adjust tolerance and softness as app highlights affected areas.
+5. Adjust tolerance and softness while previewing the resulting transparency.
 6. App generates a colour-key alpha mask.
 
 Example settings:
@@ -736,16 +676,9 @@ This is particularly useful for references or painting captures with midtone bac
 
 ### Rendering
 
-Prefer applying colour-key calculations in the WebGL fragment shader.
-
-The shader combines:
-
-    source image
-    colour-key alpha
-    manual-mask alpha
-    layer opacity
-
-before compositing the layer.
+Canvas 2D computes the RGB distance per pixel and multiplies the source
+alpha by the resulting key alpha. The manual mask uses `destination-in`.
+Apply opacity and blend mode when drawing the prepared raster.
 
 ---
 
@@ -759,12 +692,8 @@ For any maskable raster layer, provide:
 - opacity
 - blend mode
 
-Reference items additionally provide:
-
-- Move
-- Scale
-- Rotate
-- Flip
+Reference items, drawings, guides and captures support translation,
+uniform scaling and rotation. Reference items also support horizontal flip.
 
 A likely masking workflow is:
 
@@ -797,6 +726,7 @@ Quickly mark things such as:
 Tools:
 
 - pen
+- straight line from press to release
 - eraser
 - width
 - colour
@@ -834,7 +764,15 @@ Additional blend modes can be added later if they prove useful.
 
 ## 17. Persistence / Autosave
 
-Use IndexedDB for persistent project storage.
+IndexedDB database `artalign` uses version 1 with separate projects and assets.
+A save completes when the write transaction commits. Metadata autosaves use
+a 350 ms debounce and run in order. Hiding the document requests a flush,
+which the browser may interrupt. Back to projects waits for the save.
+Mask versions commit before the metadata referencing them.
+
+If initial access fails, **Session only** warns that changes last until the
+tab closes or reloads. A failed persistent save keeps the project open.
+Tap **Storage full** or **Save failed** to retry after addressing the error.
 
 From the user's perspective, projects should simply save automatically.
 
@@ -854,12 +792,14 @@ Avoid rewriting large image assets for minor metadata changes.
 
 The workspace header provides Undo and Redo for project edits across layer
 types, including masks and guide settings. Continuous slider edits are grouped
-into one action; starting a new edit clears redo. The bounded history is held
+into one action. Starting a new edit clears redo. Pan and zoom are saved
+separately from undoable edits. Undo preserves the
+current navigation. Up to 50 past project snapshots are held
 in memory for the current open project, while the resulting project state is
 autosaved. Image versions needed by earlier actions are retained in local
 storage until the project is deleted.
 
-The app's opening screen should show locally stored projects and reopen them in their last saved state.
+The opening screen lists projects by most recently opened. Reopening a saved Live view returns to the canonical canvas without requesting camera permission.
 
 Example:
 
@@ -893,29 +833,10 @@ The interface is mobile-first but should work naturally on desktop without maint
 
 Portrait iPhone is the primary target.
 
-Rough structure:
-
-    ┌─────────────────────────┐
-    │ Project            Menu │
-    ├─────────────────────────┤
-    │                         │
-    │                         │
-    │       VIEWPORT          │
-    │                         │
-    │                         │
-    ├─────────────────────────┤
-    │ Opacity ━━━━━━━━━       │
-    ├─────────────────────────┤
-    │ Photo Live Draw Layers  │
-    └─────────────────────────┘
-
-The viewport should dominate the screen.
-
-Frequently used controls should be reachable near the bottom.
-
-Less common controls can appear in a menu.
-
-Respect iPhone safe-area insets.
+The header contains Back, project name, Undo, Redo and Menu. Storage warnings
+remain visible on small screens. Layers opens a scrollable bottom panel with
+a sticky close button. The mode chip sits at the upper left of the field.
+Layout accounts for iPhone safe-area insets.
 
 ### Desktop
 
@@ -940,7 +861,7 @@ The underlying controls and application state should remain the same.
 
 Keep interaction state explicit.
 
-Suggested modes:
+Modes in `src/model.js`
 
     VIEW
     COMPOSE_REFERENCE
@@ -950,13 +871,15 @@ Suggested modes:
     MASK
     EYEDROPPER
 
-Clicking a layer name opens its edit controls; the transform icon on its row
-enters the applicable transform mode directly. Reference items use
-`COMPOSE_REFERENCE`; drawings, captures, and guides use `TRANSFORM`. The
-Reference group's transform icon selects its items to move together. 
+Click a layer name to edit it or its transform icon to transform it.
+Reference items use `COMPOSE_REFERENCE`. Drawings, captures and guides use
+`TRANSFORM`. Tap other transform icons to link layers to the active handles.
+The group icon includes all reference children. Selected icons turn red in
+place. Removing the active selection promotes another selected layer.
+Removing the last exits transform mode. Undo restores all linked layers together.
 
-Any transform or editing mode can be ended by clicking one of the two tick buttons.
-
+The editor heading and viewport mode chip offer finish ticks. Linked
+selection is temporary. The resulting transforms persist.
 
 Only the active mode should consume the relevant pointer input.
 
@@ -1002,50 +925,10 @@ Image output:
 
 ## 21. OpenCV.js
 
-Use a pinned official OpenCV.js prebuilt, initially OpenCV 4.13.
-
-During development it may be loaded from:
-
-    https://docs.opencv.org/4.13.0/opencv.js
-
-For deployment, prefer vendoring the same prebuilt file into:
-
-    /vendor/opencv.js
-
-and loading it locally from the GitHub Pages site.
-
-Likely required functionality:
-
-### Image preparation
-
-    cv.resize()
-    cv.cvtColor()
-    cv.GaussianBlur()
-    cv.Canny()
-
-### Contours
-
-    cv.findContours()
-    cv.arcLength()
-    cv.approxPolyDP()
-    cv.contourArea()
-    cv.isContourConvex()
-
-### Perspective
-
-    cv.getPerspectiveTransform()
-    cv.warpPerspective()
-
-### Tracking
-
-    cv.goodFeaturesToTrack()
-    cv.calcOpticalFlowPyrLK()
-
-Potentially:
-
-    cv.findHomography()
-
-Verify actual exports against the selected build.
+Detection and tracking load the official [OpenCV 4.13 build](https://docs.opencv.org/4.13.0/opencv.js)
+on demand. The detector loads it in a worker and the live tracker loads it
+on the main thread. An offline deployment would need a local copy and a URL
+change. Manual corners and WebGL rectification work without OpenCV.
 
 ### Memory management
 
@@ -1061,17 +944,10 @@ For live processing, reuse Mats and buffers where possible rather than constantl
 
 ---
 
-## 22. Suggested Code Organisation
+## 22. Code Organisation
 
-The exact file structure is not important.
-
-The important architectural separation is between:
-
-- project state
-- CV
-- geometry
-- rendering
-- editing tools
+See [.tracking/architecture.md](.tracking/architecture.md) for module
+boundaries, coordinate spaces and the persistence contract.
 
 ---
 
@@ -1128,11 +1004,11 @@ GitHub Pages provides HTTPS.
 
 An iPhone accessing a Windows dev server over a plain LAN IP should not be assumed to have camera access.
 
-Real-device testing via GitHub Pages is likely simplest.
+Use an approved HTTPS environment for [physical iPhone checks](docs/development.md#physical-iphone-checklist).
 
 ### Camera video
 
-Likely use:
+The camera video element uses
 
     autoplay
     muted
@@ -1206,9 +1082,9 @@ Tracking should fail gracefully.
 
 If confidence drops:
 
-    fade overlay
-    show SEARCHING
-    reacquire canvas
+    reduce opacity or hide overlay
+    report tracking loss
+    attempt reacquisition
 
 ---
 
@@ -1220,7 +1096,8 @@ Because saved painting stages are rectified into the same flat coordinate system
 - reference vs painting
 - opacity fade
 - Difference blend
-- blink comparison
+
+A dedicated blink comparison tool remains a possible extension.
 
 This is one of the main benefits of maintaining canonical canvas space.
 
@@ -1281,23 +1158,11 @@ A gesture should not unexpectedly change meaning after it has started.
 
 ### Canvas Navigation
 
-Where the current tool permits navigation:
-
-- two-finger drag → pan viewport
-- pinch → zoom viewport
-- two-finger twist → rotate viewport, if canvas rotation is supported
-- double-tap or explicit button → fit/reset view
-
-Canvas navigation changes only the user's view and never modifies project geometry.
-
-Mouse equivalents:
-
-- wheel → zoom, preferably centred on pointer
-- drag in Photo view → pan
-- explicit Fit/Reset control remains available
-
-Avoid relying on middle mouse buttons or unusual mouse chords because the desktop version is primarily a convenient development/secondary interface.
-
+Two fingers pan and pinch in every view. Wheel zoom and pinch use the actual
+pointer or midpoint anywhere in the field. One pointer pans in Photo outside
+corner editing. Navigation leaves layer geometry unchanged. Fit, Centre and
+Reset are reference controls. The viewport has no twist rotation or
+double-tap reset.
 
 ### Direct Object Manipulation
 
@@ -1306,7 +1171,7 @@ Selectable transformable objects, particularly `ReferenceItem`s, should display 
 Touch:
 
 - one-finger drag inside selected object → translate
-- drag corner handle → uniform scale
+- drag lower-right handle → uniform scale
 - drag rotation handle → rotate
 - two-finger motion, including a pinch inside an object, navigates the viewport
 
@@ -1315,7 +1180,7 @@ Starting a second touch cancels a provisional one-finger object edit so the gest
 Mouse:
 
 - drag object → translate
-- drag corner handles → scale
+- drag lower-right handle → scale
 - drag rotation handle → rotate
 
 Do not require gesture-only transformation; visible handles should always provide an explicit alternative.
@@ -1349,15 +1214,9 @@ Dragging a canvas-corner handle should display a magnified loupe away from the f
 
 ### Gesture Shortcuts
 
-Familiar gestures may be supported as shortcuts, for example:
-
-- two-finger tap → Undo
-- three-finger tap → Redo
-
-However, important functionality should also have visible controls and/or conventional desktop keyboard shortcuts.
-
-Do not make uncommon multi-finger gestures or modifier chords necessary for core operations.
-
+Use the header buttons for Undo and Redo. Multi-finger taps have no history
+shortcuts. Starting a second touch rolls back provisional edits before
+starting navigation.
 
 ### Mode Safety
 
@@ -1415,21 +1274,11 @@ Backend:
 
     none
 
-### Windows development
+### Local development
 
-Any simple localhost static server is sufficient.
-
-For example:
-
-    python -m http.server 8080
-
-Then:
-
-    http://localhost:8080
-
-No build system is inherently required.
-
-A lightweight dev server or bundler is fine if convenient, provided the deployed result remains static.
+No build step is required. Use `npm run dev` for exploration. Stop the
+server before `npm run check`, which owns port 8080. See
+[local setup and verification](docs/development.md).
 
 ---
 
@@ -1451,13 +1300,13 @@ A lightweight dev server or bundler is fine if convenient, provided the deployed
 
 8. **Live mode assumes a handheld phone and therefore requires continuous tracking/reacquisition.**
 
-9. **Scribbles live in canonical flat space; live scribbling is not required.**
+9. **Drawing accepts off-canvas source points in the flat editor. Projection and export clip to the canvas.**
 
 10. **Masking is a generic capability available to any raster layer.**
 
 11. **Colour keying and manual erasing combine non-destructively into the final layer mask.**
 
-12. **OpenCV handles CV/geometry work; WebGL handles compositing and live display wherever practical.**
+12. **OpenCV detects and tracks. Canvas 2D composes layers. WebGL projects and rectifies.**
 
 13. **Projects autosave locally using IndexedDB.**
 

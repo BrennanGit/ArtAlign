@@ -1,0 +1,109 @@
+import { test, expect } from '@playwright/test';
+import { existsSync } from 'node:fs';
+
+const runtime = '.cache/opencv-4.13.0.js';
+
+test('live corners follow a pan, settle on the target and reset on reacquisition', async ({ page }) => {
+  test.skip(!existsSync(runtime), 'See docs/development.md for the pinned OpenCV replay fixture');
+  page.on('pageerror', error => { throw error; });
+  await page.route('https://docs.opencv.org/4.13.0/opencv.js', route =>
+    route.fulfill({ path: runtime, contentType: 'application/javascript' }));
+  await page.goto('/');
+  const replay = await page.evaluate(async () => {
+    const { CanvasTracker } = await import('/src/cv.js');
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 320;
+    const ctx = canvas.getContext('2d');
+    const texture = ctx.createImageData(160, 160);
+    let seed = 17;
+    for (let i = 0; i < texture.data.length; i += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grey = seed >>> 24;
+      texture.data.set([grey, grey, grey, 255], i);
+    }
+    const frame = x => {
+      ctx.fillRect(0, 0, 320, 320);
+      ctx.putImageData(texture, x, 32);
+      return canvas;
+    };
+    const quad = x => [
+      { x: x / 320, y: 0.1 }, { x: x / 320 + 0.5, y: 0.1 },
+      { x: x / 320 + 0.5, y: 0.6 }, { x: x / 320, y: 0.6 },
+    ];
+    const error = (points, x) => Math.max(...points.map((p, i) =>
+      320 * Math.hypot(p.x - quad(x)[i].x, p.y - quad(x)[i].y)));
+    const tracker = new CanvasTracker();
+    try {
+      await tracker.initialize(frame(32), quad(32));
+      const samples = [];
+      for (let step = 1; step <= 20; step++) {
+        const x = 32 + 2 * Math.min(step, 10);
+        const { quad: displayed, confidence } = tracker.track(frame(x));
+        samples.push({ confidence, displayError: error(displayed, x),
+          motionError: error(tracker.rawQuad, x) });
+      }
+      await tracker.initialize(frame(90), quad(90));
+      const reset = tracker.track(frame(90));
+      return { samples, resetError: error(reset.quad, 90) };
+    } finally {
+      tracker.dispose();
+    }
+  });
+  const { samples, resetError } = replay;
+  console.log('Pan end, hold end, reset error (px)', samples[9], samples[19], resetError);
+  expect(Math.min(...samples.map(s => s.confidence))).toBeGreaterThanOrEqual(0.35);
+  expect(samples[19].displayError).toBeLessThan(0.5);
+  expect(Math.max(...samples.map(s => s.motionError))).toBeLessThan(0.5);
+  expect(samples[9].displayError).toBeGreaterThan(1);
+  expect(samples[9].displayError).toBeLessThan(5);
+  expect(resetError).toBeLessThan(0.5);
+});
+
+test('live capture samples the tracked plane while the overlay is still catching up', async ({ page }) => {
+  page.on('pageerror', error => { throw error; });
+  // Isolate the camera-to-capture path with known detection and tracker results.
+  await page.route('**/src/cv-worker.js*', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: `onmessage = ({ data }) => postMessage({ id: data.id, result: {
+      confidence: 1, quad: [{x:0,y:0}, {x:0.5,y:0}, {x:0.5,y:1}, {x:0,y:1}]
+    }});`,
+  }));
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { CanvasTracker } = await import('/src/cv.js?runtime=5');
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 160;
+    const ctx = canvas.getContext('2d');
+    navigator.mediaDevices.getUserMedia = async () => {
+      const stream = canvas.captureStream(10);
+      const timer = setInterval(() => {
+        if (!stream.active) clearInterval(timer);
+        ctx.fillStyle = 'red';
+        ctx.fillRect(0, 0, 160, 160);
+        ctx.fillStyle = 'blue';
+        ctx.fillRect(160, 0, 160, 160);
+      }, 100);
+      return stream;
+    };
+    CanvasTracker.prototype.initialize = async function (_, quad) {
+      this.displayQuad = quad;
+      this.rawQuad = quad.map(({ x, y }) => ({ x: x + 0.5, y }));
+      return 60;
+    };
+    CanvasTracker.prototype.track = function () {
+      return { quad: this.displayQuad, confidence: 1, trackedFeatures: 60 };
+    };
+  });
+  await page.locator('#newProjectButton').click();
+  await page.getByText('Create project', { exact: true }).click();
+  await page.locator('#viewButton').click();
+  await page.locator('#liveButton').click();
+  await expect(page.locator('#trackingLabel')).toHaveText('Tracking canvas 100%');
+  await page.locator('#layersButton').click();
+  await page.locator('[data-action="capture"]').click();
+  await expect(page.locator('.layer-name strong', { hasText: 'Capture 01' })).toBeVisible();
+  const blue = await page.locator('#editorCanvas').evaluate(canvas =>
+    canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[2]);
+  expect(blue).toBeGreaterThan(240);
+});

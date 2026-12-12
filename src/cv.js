@@ -76,7 +76,8 @@ export class CanvasTracker {
     this.cv = null;
     this.previousGray = null;
     this.previousPoints = null;
-    this.quad = null;
+    this.rawQuad = null;
+    this.displayQuad = null;
   }
 
   async initialize(source, quad) {
@@ -85,12 +86,13 @@ export class CanvasTracker {
     const frame = sourceCanvas(source, this.maxDimension);
     this.previousGray = grayscaleMat(this.cv, frame);
     this.previousPoints = this.#findFeatures(this.previousGray);
-    this.quad = quad.map((point) => ({ ...point }));
+    this.rawQuad = quad.map((point) => ({ ...point }));
+    this.displayQuad = this.rawQuad;
     return this.previousPoints.rows;
   }
 
   track(source) {
-    if (!this.cv || !this.previousGray || !this.previousPoints || !this.quad) {
+    if (!this.cv || !this.previousGray || !this.previousPoints || !this.rawQuad) {
       throw new Error("Canvas tracker is not initialized");
     }
     const frame = sourceCanvas(source, this.maxDimension);
@@ -127,14 +129,16 @@ export class CanvasTracker {
         errorTotal += error;
       }
       const trackedFeatures = previous.length / 2;
-      if (trackedFeatures < 8) return { quad: this.quad, confidence: 0, trackedFeatures };
+      if (trackedFeatures < 8) return { quad: this.displayQuad, confidence: 0, trackedFeatures };
 
       sourcePoints = this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, previous);
       destinationPoints = this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, current);
       homography = this.cv.findHomography(sourcePoints, destinationPoints, this.cv.RANSAC, 3);
-      if (!homography || homography.empty()) return { quad: this.quad, confidence: 0, trackedFeatures };
+      if (!homography || homography.empty()) return { quad: this.displayQuad, confidence: 0, trackedFeatures };
 
-      const quadPixels = this.quad.flatMap((point) => [point.x * frame.width, point.y * frame.height]);
+      // The homography moves points from previousGray, so its input must
+      // represent that exact frame. Feeding back a filtered quad loses motion.
+      const quadPixels = this.rawQuad.flatMap((point) => [point.x * frame.width, point.y * frame.height]);
       const sourceQuad = this.cv.matFromArray(4, 1, this.cv.CV_32FC2, quadPixels);
       transformedPoints = new this.cv.Mat();
       this.cv.perspectiveTransform(sourceQuad, transformedPoints, homography);
@@ -148,18 +152,19 @@ export class CanvasTracker {
         trackedFeatures,
         meanError: errorTotal / trackedFeatures,
         quad: candidate,
-        previousQuad: this.quad,
+        previousQuad: this.rawQuad,
       });
-      if (confidence <= 0) return { quad: this.quad, confidence, trackedFeatures };
+      if (confidence <= 0) return { quad: this.displayQuad, confidence, trackedFeatures };
 
-      this.quad = smoothQuad(this.quad, candidate, this.smoothing);
+      this.rawQuad = candidate;
+      this.displayQuad = smoothQuad(this.displayQuad, candidate, this.smoothing);
       this.previousGray.delete();
       this.previousPoints.delete();
       this.previousGray = currentGray.clone();
       this.previousPoints = trackedFeatures < 24
         ? this.#findFeatures(this.previousGray)
         : this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, current);
-      return { quad: this.quad.map((point) => ({ ...point })), confidence, trackedFeatures };
+      return { quad: this.displayQuad.map((point) => ({ ...point })), confidence, trackedFeatures };
     } finally {
       currentGray.delete();
       nextPoints.delete();
@@ -177,7 +182,8 @@ export class CanvasTracker {
     this.previousPoints?.delete();
     this.previousGray = null;
     this.previousPoints = null;
-    this.quad = null;
+    this.rawQuad = null;
+    this.displayQuad = null;
   }
 
   #findFeatures(gray) {
@@ -198,27 +204,35 @@ export async function rectifySource(source, quad, width, height) {
   output.height = height;
   const gl = output.getContext("webgl", { alpha: false, antialias: true, preserveDrawingBuffer: true });
   if (!gl) throw new Error("WebGL is required to add a photo layer");
-  const program = createRectificationProgram(gl);
-  gl.useProgram(program);
-  const position = gl.getAttribLocation(program, "a_position");
-  const buffer = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(position);
-  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-  const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-  gl.uniform1i(gl.getUniformLocation(program, "u_source"), 0);
-  gl.uniformMatrix3fv(gl.getUniformLocation(program, "u_homography"), false, transpose3(homographyFromQuad(quad)));
-  gl.viewport(0, 0, width, height);
-  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  gl.finish();
-  return canvasBlob(output);
+  let program, buffer, texture;
+  try {
+    program = createRectificationProgram(gl);
+    gl.useProgram(program);
+    const position = gl.getAttribLocation(program, "a_position");
+    buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+    texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.uniform1i(gl.getUniformLocation(program, "u_source"), 0);
+    gl.uniformMatrix3fv(gl.getUniformLocation(program, "u_homography"), false, transpose3(homographyFromQuad(quad)));
+    gl.viewport(0, 0, width, height);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.finish();
+    return await canvasBlob(output);
+  } finally {
+    if (texture) gl.deleteTexture(texture);
+    if (buffer) gl.deleteBuffer(buffer);
+    if (program) gl.deleteProgram(program);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
 }
 
 function sourceCanvas(source, maxDimension = Infinity) {
@@ -336,6 +350,8 @@ function createRectificationProgram(gl) {
   const program = gl.createProgram();
   gl.attachShader(program, vertex);
   gl.attachShader(program, fragment);
+  gl.deleteShader(vertex);
+  gl.deleteShader(fragment);
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
   return program;

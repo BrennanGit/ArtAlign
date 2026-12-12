@@ -77,7 +77,6 @@ test("drawing strokes keep their source points while the compositor applies the 
     Object.assign(drawing.transform, { x: 0.6, y: 0.4, scale: 0.5, rotation: Math.PI / 2 });
     await new CanonicalCompositor({ get: async () => null }).rebuild(project);
     assert.deepEqual(operations, [
-      ["draw", 0, 0],
       ["translate", 1080, 360], ["rotate", Math.PI / 2], ["scale", 0.5, 0.5], ["draw", -900, -450, 1800, 900],
     ]);
     assert.deepEqual(drawing.strokes, original);
@@ -174,7 +173,7 @@ test("capture and guide transforms composite after their source content is drawn
     project.layers.push(capture, guide);
     await new CanonicalCompositor({ get: async (assetId) => assetId === "image" ? { width: 1800, height: 1800 } : null }).rebuild(project);
     assert.deepEqual(operations, [
-      ["draw", 0, 0], ["draw", 0, 0, 1800, 1800],
+      ["draw", 0, 0, 1800, 1800],
       ["translate", 1080, 900], ["rotate", 0], ["scale", 1, 1], ["draw", -900, -900, 1800, 1800],
       ["translate", 900, 900], ["rotate", Math.PI / 4], ["scale", 1, 1], ["draw", -900, -900, 1800, 1800],
     ]);

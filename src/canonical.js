@@ -2,59 +2,44 @@ import { BLEND_MODES } from "./model.js";
 
 const canvasBlendModes = new Set(BLEND_MODES);
 
-export class AssetCache {
-  constructor(store) {
-    this.store = store;
-    this.images = new Map();
-  }
-
-  async get(assetId) {
-    if (!assetId) return null;
-    if (!this.images.has(assetId)) {
-      this.images.set(assetId, this.#load(assetId));
-    }
-    return this.images.get(assetId);
-  }
-
-  forget(assetId) {
-    const image = this.images.get(assetId);
-    image?.then((value) => value?.close?.());
-    this.images.delete(assetId);
-  }
-
-  async #load(assetId) {
-    const blob = await this.store.getAsset(assetId);
-    if (!blob) return null;
-    if (globalThis.createImageBitmap) return createImageBitmap(blob, { imageOrientation: "from-image" });
-    return loadImage(URL.createObjectURL(blob));
-  }
-}
-
 export class CanonicalCompositor {
   constructor(assetCache) {
     this.assetCache = assetCache;
+    this.revision = 0;
     this.canvas = document.createElement("canvas");
     this.context = this.canvas.getContext("2d", { alpha: true });
   }
 
   async rebuild(project, options = {}) {
-    const { width, height } = project.canvas.resolution;
-    this.canvas.width = width;
-    this.canvas.height = height;
-    this.context.clearRect(0, 0, width, height);
+    const revision = ++this.revision;
+    const group = project.referenceGroup;
+    const { soloLayerId, excludeLayerId } = options;
+    const included = layer => layer.visible && layer.id !== excludeLayerId;
+    const isolateChild = group.children.some(item => item.id === soloLayerId);
+    const items = included(group) && (!soloLayerId || soloLayerId === group.id || isolateChild)
+      ? group.children.filter(item => included(item) && (!isolateChild || item.id === soloLayerId))
+      : [];
+    const layers = project.layers.filter(layer => included(layer) && (!soloLayerId || layer.id === soloLayerId));
 
-    const soloReference = project.referenceGroup.children.some((item) => item.id === options.soloLayerId);
-    if (
-      project.referenceGroup.visible
-      && options.excludeLayerId !== project.referenceGroup.id
-      && (!options.soloLayerId || options.soloLayerId === project.referenceGroup.id || soloReference)
-    ) {
-      await this.#drawReferenceGroup(project.referenceGroup, width, height, options);
-    }
-    for (const layer of project.layers) {
-      if (!layer.visible || layer.id === options.excludeLayerId || options.soloLayerId && layer.id !== options.soloLayerId) continue;
+    // Resolve images before touching either shared canvas. Once painting starts
+    // there are no suspension points where a newer frame could interleave.
+    const rasters = new Map();
+    const sources = [...items, ...layers.filter(layer => layer.kind === "capture")];
+    await Promise.all(sources.map(async layer => {
+      const [image, mask] = await Promise.all([
+        this.assetCache.get(layer.assetId),
+        options.maskOverrideId === layer.id ? options.maskOverride : this.assetCache.get(layer.maskAssetId),
+      ]);
+      rasters.set(layer, { image, mask });
+    }));
+    if (revision !== this.revision) return this.canvas;
+
+    const { width, height } = project.canvas.resolution;
+    clearSurface(this.canvas, this.context, width, height);
+    if (items.length) this.#drawReferenceGroup(group, items, rasters, width, height, isolateChild);
+    for (const layer of layers) {
       if (layer.kind === "scribble") this.#drawScribble(layer, width, height);
-      if (layer.kind === "capture") await this.#drawRaster(layer, width, height, options);
+      if (layer.kind === "capture") this.#drawRaster(layer, rasters.get(layer), width, height, options);
       if (layer.kind === "guide") this.#drawGuide(layer, width, height);
     }
     return this.canvas;
@@ -75,35 +60,23 @@ export class CanonicalCompositor {
     context.restore();
   }
 
-  async #drawReferenceGroup(group, width, height, options) {
+  #drawReferenceGroup(group, items, rasters, width, height, isolateChild) {
+    this.groupCanvas ??= document.createElement("canvas");
+    const context = this.groupCanvas.getContext("2d");
+    clearSurface(this.groupCanvas, context, width, height);
+    for (const item of items) {
+      const { image, mask } = rasters.get(item);
+      drawReferenceItem(context, item, image, mask, width, height, isolateChild);
+    }
     this.context.save();
-    const isolateChild = group.children.some((item) => item.id === options.soloLayerId);
     this.context.globalAlpha = isolateChild ? 1 : group.opacity;
     this.context.globalCompositeOperation = isolateChild ? "source-over" : toCanvasBlend(group.blendMode);
-    const groupCanvas = document.createElement("canvas");
-    groupCanvas.width = width;
-    groupCanvas.height = height;
-    const groupContext = groupCanvas.getContext("2d");
-    for (const item of group.children) {
-      if (!item.visible || item.id === options.excludeLayerId || isolateChild && item.id !== options.soloLayerId) continue;
-      await drawReferenceItem(
-        groupContext,
-        item,
-        await this.assetCache.get(item.assetId),
-        options.maskOverrideId === item.id ? options.maskOverride : await this.assetCache.get(item.maskAssetId),
-        width,
-        height,
-        isolateChild,
-      );
-    }
-    this.context.drawImage(groupCanvas, 0, 0);
+    this.context.drawImage(this.groupCanvas, 0, 0);
     this.context.restore();
   }
 
-  async #drawRaster(layer, width, height, options) {
-    const image = await this.assetCache.get(layer.assetId);
+  #drawRaster(layer, { image, mask }, width, height, options) {
     if (!image) return;
-    const mask = options.maskOverrideId === layer.id ? options.maskOverride : await this.assetCache.get(layer.maskAssetId);
     const prepared = prepareRaster(image, mask, layer.colourKey, layer.dimensions.width, layer.dimensions.height, options.forceOpaqueId === layer.id);
     const placement = layer.placement ?? { x: 0.5, y: 0.5, width: 1, height: 1 };
     this.context.save();
@@ -256,7 +229,13 @@ function isLayerTransformed(transform) {
   return transform && (transform.x !== 0.5 || transform.y !== 0.5 || transform.scale !== 1 || transform.rotation !== 0);
 }
 
-async function drawReferenceItem(context, item, image, mask, width, height, forceOpaque = false) {
+function clearSurface(canvas, context, width, height) {
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  context.clearRect(0, 0, width, height);
+}
+
+function drawReferenceItem(context, item, image, mask, width, height, forceOpaque = false) {
   if (!image) return;
   const bounds = referenceBounds(item, width, height);
   const prepared = prepareRaster(image, mask, item.colourKey, item.dimensions.width, item.dimensions.height, forceOpaque);
@@ -300,16 +279,4 @@ function applyColourKey(context, width, height, settings) {
 
 function toCanvasBlend(mode) {
   return canvasBlendModes.has(mode) ? (mode === "normal" ? "source-over" : mode) : "source-over";
-}
-
-function loadImage(url) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
-    };
-    image.onerror = reject;
-    image.src = url;
-  });
 }

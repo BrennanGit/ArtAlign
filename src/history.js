@@ -43,9 +43,6 @@ export class ProjectHistory {
 }
 
 function snapshot(project) {
-  const copy = structuredClone(project);
-  delete copy.updatedAt;
-  delete copy.lastOpenedAt;
-  delete copy.view;
-  return JSON.stringify(copy);
+  const { updatedAt, lastOpenedAt, view, ...content } = project;
+  return JSON.stringify(content);
 }

@@ -39,3 +39,19 @@ test("navigation and timestamps do not create actions or clear redo", () => {
   assert.equal(history.canRedo, true);
   assert.equal(history.redo().name, "Edited");
 });
+test("grouped history owns immutable nested content and respects the limit", () => {
+  const project = createProject({ name: "Study", ratioWidth: 1, ratioHeight: 1 });
+  const history = new ProjectHistory(project, 1);
+  project.projection.quad[0].x = 0.1;
+  history.record(project);
+  for (const x of [0.2, 0.3]) {
+    project.projection.quad[0].x = x;
+    history.record(project, "slider");
+  }
+  project.projection.quad[0].x = 0.4;
+  const first = history.undo();
+  assert.equal(first.projection.quad[0].x, 0.1);
+  assert.equal(history.canUndo, false);
+  assert.equal(history.redo().projection.quad[0].x, 0.3);
+  assert.ok(project.view && project.updatedAt && project.lastOpenedAt);
+});
