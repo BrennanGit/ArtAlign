@@ -76,3 +76,4 @@ npm test
 ```
 
 The automated suite covers model, persistence, coordinate conversion, pointer gestures, homographies, corner ordering, smoothing, and tracking confidence. Before relying on Live mode in the studio, verify rear-camera permission, handheld reacquisition, and tracking responsiveness on the target iPhone; desktop automation cannot reproduce physical camera motion.
+
