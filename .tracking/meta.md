@@ -1,7 +1,7 @@
 # Tracking Meta Index
 
 - Index created: {YYYY-MM-DD}
-- Last updated: 2026-12-12 21:12 UTC
+- Last updated: 2026-12-13 14:26 UTC
 
 ---
 
@@ -21,6 +21,21 @@
 
 ---
 ## Tasks
+
+- [done] 054-live-camera — Choose a camera in Live (2026-12-13) — Owner: agent
+  Type: feature
+  Files: src/app.js, index.html, styles.css, tests/browser/camera.spec.js, README.md, spec.md, docs/development.md
+  Functions: startCamera(), stopCamera(), populateCameraMenu(), toggleWideCamera()
+
+- [done] 053-close-up — Track a confirmed painting beyond the camera frame (2026-12-13) — Owner: agent
+  Type: feature
+  Files: src/cv.js, src/cv-close-up.js, src/app.js, index.html, styles.css, tests/browser/{close-up,tracking}.spec.js, README.md, spec.md, docs/development.md, .tracking/architecture.md
+  Functions: CanvasTracker.track(), supportedMotion(), toggleCloseUp(), startLiveTracking(), capturePainting()
+
+- [done] 052-live-speed — Improve live responsiveness (2026-12-13) — Owner: agent
+  Type: feature
+  Files: src/cv.js, src/cv-edges.js, src/app.js, index.html, tests/cv.test.mjs, tests/browser/{detector-lifetime,tracking}.spec.js, spec.md, README.md, .tracking/architecture.md
+  Functions: CanvasTracker.track(), trackingScheduleDelay(), queueTrackingFrame(), detectCanvasQuad(), releaseLiveDetector()
 
 - [done] 051-registration — Improve automatic registration and live tracking (2026-12-12) — Owner: agent
   Type: fix

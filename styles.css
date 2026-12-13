@@ -76,8 +76,13 @@ button svg, .fixed-layer svg { width: 20px; height: 20px; fill: none; stroke: cu
 .save-state:enabled { text-decoration: underline; }
 .header-tools { position: relative; display: flex; flex: 0 0 auto; gap: 6px; margin-left: auto; }
 .header-tools .icon-button { width: 38px; min-width: 38px; }
-.view-menu { position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: 208px; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); }
+.view-menu { max-height: calc(100dvh - 84px); overflow-y: auto; position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: 208px; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); }
 .view-menu button { display: block; width: 100%; min-height: 38px; padding: 6px 10px; border: 0; text-align: left; }
+.view-menu:has(.camera-controls:not([hidden])) { width: min(272px, calc(100vw - 32px)); }
+.camera-controls { margin: 4px 0; padding: 10px; border-block: 1px solid var(--line); }
+.camera-controls label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.camera-controls select { width: 100%; height: 42px; text-overflow: ellipsis; padding: 5px; font-size: 16px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.camera-controls button { margin-top: 6px; color: var(--accent-dark); background: var(--paper); text-align: center; }
 .view-menu button:hover, .view-menu button.active { background: var(--paper); color: var(--accent-dark); }
 
 .work-area { height: calc(100dvh - 58px); }
@@ -98,6 +103,8 @@ button svg, .fixed-layer svg { width: 20px; height: 20px; fill: none; stroke: cu
 .mode-done { width: 24px; min-width: 24px; height: 24px; min-height: 24px; display: grid; place-items: center; padding: 0; border-color: rgb(255 255 255 / 28%); background: rgb(73 214 208 / 15%); color: white; }
 .mode-done:hover { border-color: var(--signal); }
 .mode-done svg { width: 15px; height: 15px; }
+.close-up { position: absolute; z-index: 7; top: 10px; right: 10px; min-height: 40px; padding: 6px 13px; background: rgb(22 26 24 / 87%); color: #fff; border-color: rgb(73 214 208 / 55%); font-size: 13px; font-weight: 600; }
+.close-up.active { background: var(--signal); color: #16211e; }
 .status-announcer { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .opencv-issue { position: absolute; z-index: 8; left: 10px; bottom: 10px; display: flex; align-items: center; gap: 8px; max-width: min(420px, calc(100% - 84px)); padding: 7px 10px 7px 8px; border: 1px solid rgb(255 180 154 / 60%); border-radius: 5px; background: rgb(38 27 24 / 94%); color: #fff4ee; box-shadow: 0 4px 18px rgb(0 0 0 / 28%); font-size: 11px; line-height: 1.2; }
 .opencv-issue-mark { display: grid; width: 24px; height: 24px; flex: 0 0 24px; place-items: center; border: 1px solid rgb(255 180 154 / 70%); border-radius: 4px; color: #ffb49a; font-size: 9px; font-weight: 700; letter-spacing: .04em; }

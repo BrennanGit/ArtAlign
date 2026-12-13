@@ -43,11 +43,17 @@ Reference **Rectify** is intended for photographs of physical prints or pages. I
 - Camera access for Live mode
 - HTTPS for camera access outside `localhost`; GitHub Pages provides HTTPS
 
-OpenCV 4.13 is loaded from the pinned official OpenCV URL when detection or tracking is first used. Automatic detection runs in a disposable Web Worker. It looks for edges and regions in brightness and colour, then checks the four sides against the project aspect ratio and perspective. Rectification uses WebGL and does not require OpenCV. If OpenCV cannot load, still/manual corner workflows remain available. For fully offline deployment, vendor the same OpenCV prebuilt and update `OPEN_CV_URL` in `src/cv.js`.
+OpenCV 4.13 is loaded from the pinned official OpenCV URL when detection or tracking is first used. Automatic detection runs in a Web Worker that Live keeps warm for up to 15 seconds for quick retries. It looks for edges and regions in brightness and colour, then checks the four sides against the project aspect ratio and perspective. Rectification uses WebGL and does not require OpenCV. If OpenCV cannot load, still/manual corner workflows remain available. For fully offline deployment, vendor the same OpenCV prebuilt and update `OPEN_CV_URL` in `src/cv.js`.
 
 Hold the phone steady until Live finds the canvas. Detection and tracking start from the same frame. The tracker follows details inside the painting, checks that they move together and uses the original colour boundaries to correct drift. It searches again if the evidence becomes too weak or the canvas moves out of view. Blank pages, glare, page turns and competing frames can still cause a miss. Check the orientation after a large rotation and adjust the corners if needed.
 
-Live optical flow runs at a limited cadence on the main thread. If a step exceeds the device processing budget, tracking pauses in manual-corner mode.
+To switch lenses, open the **Menu → Camera** selector while Live is running. Choose an ultra-wide camera if it appears. **Widest view** and **Restore zoom** are available when the active camera exposes a wider zoom setting. Device names and available lenses depend on what the browser provides after permission. Switching cameras or zoom restarts registration, so keep the whole painting visible.
+
+For close work, start with all four corners in view. Check the cyan outline or use **Layers → Edit corners**. Tap **Close-up** on the video to confirm the outline, then move closer gradually. Keep textured brushwork or pencil marks visible across the image. The corners can all leave the frame. Blank or glossy surfaces, motion blur and hands covering the detail can cause drift or loss.
+
+Pull back to show the whole painting for **Capture painting** or **End close-up**. If the overlay disappears, pull back and tap **Find canvas**. Close-up tracking runs only while selected.
+
+Live optical flow targets a fresh sample every 60 ms and slows down on busy devices. If a step exceeds the device processing budget, tracking pauses in manual-corner mode.
 
 Live tracking preserves the full measured motion between samples. The overlay smooths its movement and catches up when the phone stops. During automatic tracking, Capture painting uses the latest unsmoothed corners. Hold the phone steady for capture because the video can advance between samples.
 

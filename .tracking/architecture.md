@@ -31,7 +31,8 @@ The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project 
 - `src/canonical.js`: rebuild-on-change flat layer compositor and editing hit geometry.
 - `src/renderer.js`: shared WebGL still/video background and perspective projection.
 - `src/cv.js` loads OpenCV, coordinates detection, tracks the painting and rectifies captures. The detected frame seeds live optical flow. Capture uses unsmoothed corners.
-- `src/cv-worker.js` estimates the initial quad in a disposable worker. `src/cv-edges.js` checks nearby colour boundaries during live tracking.
+- `src/cv-worker.js` estimates the initial quad in a worker. Only Live retries reuse an idle worker, for up to 15 seconds. `src/cv-edges.js` checks nearby colour boundaries during live tracking.
+- `src/cv-close-up.js` loads on confirmation. Projected corners outside the camera remain transient in CanvasTracker. Saved corner positions and manual handles stay bounded.
 - `src/app.js`: interaction modes, project lifetime, save triggers and UI state.
 
 ## Rendering Contract

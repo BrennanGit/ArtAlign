@@ -1,5 +1,5 @@
 import { homographyFromQuad, invertHomography, isPlausibleQuad, projectPoint, smoothQuad } from "./geometry.js";
-import { captureEdges, refineEdges } from "./cv-edges.js";
+import { captureEdges, refineEdges } from "./cv-edges.js?runtime=2";
 
 const OPEN_CV_URL = "https://docs.opencv.org/4.13.0/opencv.js";
 const CV_WORKER_URL = new URL("./cv-worker.js?runtime=4", import.meta.url);
@@ -35,9 +35,9 @@ export function loadOpenCv(url = OPEN_CV_URL) {
   return openCvPromise;
 }
 
-export function trackingConfidence({ totalFeatures, trackedFeatures, meanError, quad, previousQuad, coverage = 1 }) {
+export function trackingConfidence({ totalFeatures, trackedFeatures, meanError, quad, previousQuad, coverage = 1, closeUp = false }) {
   if (totalFeatures < 8 || trackedFeatures < 8 || trackedFeatures / totalFeatures < 0.35 || coverage < 0.36
-    || !isPlausibleQuad(quad, 0.025) || quad.some(({ x, y }) => x < -0.04 || x > 1.04 || y < -0.04 || y > 1.04)) return 0;
+    || !isPlausibleQuad(quad, 0.025) || (!closeUp && quad.some(({ x, y }) => x < -0.04 || x > 1.04 || y < -0.04 || y > 1.04))) return 0;
   const featureScore = Math.min(1, trackedFeatures / 40) * Math.min(1, trackedFeatures / totalFeatures);
   const errorScore = Math.max(0, 1 - meanError / 18);
   const movement = previousQuad
@@ -47,32 +47,40 @@ export function trackingConfidence({ totalFeatures, trackedFeatures, meanError, 
   return Math.max(0, Math.min(1, featureScore * 0.42 + coverage * 0.14 + errorScore * 0.29 + consistencyScore * 0.15));
 }
 
-export function trackingScheduleDelay(processingMs, targetInterval = 125, minimumYield = 80) {
+export function trackingScheduleDelay(processingMs, targetInterval = 60, minimumYield = 32) {
   const duration = Number.isFinite(processingMs) ? Math.max(0, processingMs) : 0;
-  return Math.max(minimumYield, targetInterval - duration);
+  // Let the next video callback supply the remaining fraction of a frame.
+  // Back off when processing itself takes a substantial part of the interval.
+  return Math.max(minimumYield, targetInterval - duration, duration * 2);
 }
 
 export class CanvasTracker {
-  constructor({ maxDimension = 320, smoothing = 0.32 } = {}) {
+  constructor({ closeUp = false, maxDimension = closeUp ? 400 : 320, smoothing = 0.32 } = {}) {
     this.maxDimension = maxDimension;
     this.smoothing = smoothing;
+    this.closeUp = closeUp;
     this.cv = null;
     this.previousGray = null;
     this.previousPoints = null;
     this.rawQuad = null;
     this.displayQuad = null;
     this.edges = null;
+    this.surface = null;
   }
 
   async initialize(source, quad) {
     this.dispose();
+    if (this.closeUp) {
+      if (!isPlausibleQuad(quad) || !fullyVisible(quad)) throw new Error("Start with all four corners visible");
+      this.detail = await import("./cv-close-up.js");
+    }
     this.cv = await loadOpenCv();
-    const frame = sourceCanvas(source, this.maxDimension);
+    const frame = this.#sample(source);
     this.previousGray = grayscaleMat(this.cv, frame);
     this.rawQuad = quad.map((point) => ({ ...point }));
     this.displayQuad = this.rawQuad;
     this.previousPoints = this.#findFeatures(this.previousGray, this.rawQuad);
-    this.edges = captureEdges(frame, this.rawQuad);
+    if (!this.closeUp) this.edges = captureEdges(frame, this.rawQuad);
     return this.previousPoints.rows;
   }
 
@@ -80,8 +88,8 @@ export class CanvasTracker {
     if (!this.cv || !this.previousGray || !this.previousPoints || !this.rawQuad) {
       throw new Error("Canvas tracker is not initialized");
     }
-    const frame = sourceCanvas(source, this.maxDimension);
-    const currentGray = grayscaleMat(this.cv, frame);
+    const frame = this.#sample(source);
+    let currentGray = grayscaleMat(this.cv, frame);
     const nextPoints = new this.cv.Mat();
     const status = new this.cv.Mat();
     const errors = new this.cv.Mat();
@@ -132,13 +140,13 @@ export class CanvasTracker {
       if (!homography || homography.empty()) return failed();
 
       const previousPixels = pixelQuad(this.rawQuad, frame.width, frame.height);
-      const pixelsToPlane = invertHomography(homographyFromQuad(previousPixels));
+      const grid = this.#grid(previousPixels, frame.width, frame.height);
       const inlierPositions = [];
       const inlierPoints = [];
       let errorTotal = 0;
       for (let index = 0; index < matches; index += 1) {
         if (!inlierMask.data[index]) continue;
-        inlierPositions.push(projectPoint(pixelsToPlane, { x: previous[index * 2], y: previous[index * 2 + 1] }));
+        inlierPositions.push(projectPoint(grid, { x: previous[index * 2], y: previous[index * 2 + 1] }));
         inlierPoints.push(current[index * 2], current[index * 2 + 1]);
         errorTotal += goodErrors[index];
       }
@@ -147,7 +155,13 @@ export class CanvasTracker {
       const matrix = homography.data64F;
       const predicted = previousPixels.map((point) => projectPoint(matrix, point))
         .map(({ x, y }) => ({ x: x / frame.width, y: y / frame.height }));
-      const refined = isPlausibleQuad(predicted, 0.025) ? refineEdges(frame, predicted, this.edges) : null;
+      if (!isPlausibleQuad(predicted, 0.025)) return failed(trackedFeatures);
+      if (this.detail && !this.detail.supportedMotion(predicted, this.rawQuad, inlierPoints, frame)) {
+        return failed(trackedFeatures);
+      }
+      // An unseen edge cannot correct drift. Do not snap the extrapolated
+      // plane onto a line in the painting when pushing in or pulling back.
+      const refined = !this.closeUp ? refineEdges(frame, predicted, this.edges) : null;
       const candidate = isPlausibleQuad(refined, 0.025) ? refined : predicted;
       const confidence = trackingConfidence({
         totalFeatures,
@@ -156,6 +170,7 @@ export class CanvasTracker {
         quad: candidate,
         previousQuad: this.rawQuad,
         coverage,
+        closeUp: this.closeUp,
       });
       if (confidence <= 0) return failed(trackedFeatures);
 
@@ -166,16 +181,16 @@ export class CanvasTracker {
       const newPoints = trackedFeatures < 42 || coverage < 0.55
         ? this.#findFeatures(currentGray, candidate)
         : this.cv.matFromArray(trackedFeatures, 1, this.cv.CV_32FC2, inlierPoints);
-      const newGray = currentGray.clone();
       this.rawQuad = candidate;
       this.displayQuad = smoothQuad(this.displayQuad, candidate, response);
       this.previousGray.delete();
       this.previousPoints.delete();
-      this.previousGray = newGray;
+      this.previousGray = currentGray;
+      currentGray = null;
       this.previousPoints = newPoints;
       return { quad: this.displayQuad.map((point) => ({ ...point })), confidence, trackedFeatures };
     } finally {
-      currentGray.delete();
+      currentGray?.delete();
       nextPoints.delete();
       status.delete();
       errors.delete();
@@ -197,6 +212,17 @@ export class CanvasTracker {
     this.rawQuad = null;
     this.displayQuad = null;
     this.edges = null;
+    this.surface = null;
+  }
+
+  #sample(source) {
+    this.surface = sourceCanvas(source, this.maxDimension, this.surface);
+    const { width, height } = this.surface;
+    return this.surface.getContext("2d").getImageData(0, 0, width, height);
+  }
+
+  #grid(pixels, width, height) {
+    return this.detail ? this.detail.visibleGrid(pixels, width, height) : invertHomography(homographyFromQuad(pixels));
   }
 
   #findFeatures(gray, quad) {
@@ -220,13 +246,13 @@ export class CanvasTracker {
         if (start < end) maskPixels.fill(255, row * gray.cols + start, row * gray.cols + end);
       }
       this.cv.goodFeaturesToTrack(gray, points, 140, 0.001, 4, mask, 3, false, 0.04);
-      const pixelsToPlane = invertHomography(homographyFromQuad(pixels));
+      const grid = this.#grid(pixels, gray.cols, gray.rows);
       const cellCounts = new Array(9).fill(0);
       const selected = [];
       for (let index = 0; index < points.rows; index += 1) {
         const x = points.data32F[index * 2];
         const y = points.data32F[index * 2 + 1];
-        const cell = planeGridIndex(projectPoint(pixelsToPlane, { x, y }));
+        const cell = planeGridIndex(projectPoint(grid, { x, y }));
         if (cellCounts[cell] >= 9) continue;
         cellCounts[cell] += 1;
         selected.push(x, y);
@@ -237,6 +263,10 @@ export class CanvasTracker {
       mask.delete();
     }
   }
+}
+
+export function fullyVisible(quad) {
+  return quad.every(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1);
 }
 
 function pixelQuad(quad, width, height) {
@@ -294,20 +324,24 @@ export async function rectifySource(source, quad, width, height) {
   }
 }
 
-function sourceCanvas(source, maxDimension = Infinity) {
+function sourceCanvas(source, maxDimension, canvas) {
   const sourceWidth = source.videoWidth || source.naturalWidth || source.width;
   const sourceHeight = source.videoHeight || source.naturalHeight || source.height;
   if (!sourceWidth || !sourceHeight) throw new Error("The image source is not ready");
   const scale = Math.min(1, maxDimension / Math.max(sourceWidth, sourceHeight));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(sourceWidth * scale));
-  canvas.height = Math.max(1, Math.round(sourceHeight * scale));
-  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  if (!canvas) canvas = document.createElement("canvas");
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.globalCompositeOperation = "copy";
+  ctx.drawImage(source, 0, 0, width, height);
   return canvas;
 }
 
-function grayscaleMat(cv, canvas) {
-  const source = cv.imread(canvas);
+function grayscaleMat(cv, frame) {
+  const source = cv.matFromImageData(frame);
   const gray = new cv.Mat();
   try {
     cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
@@ -340,12 +374,27 @@ function canvasBlob(canvas) {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Could not encode rectified image")), "image/png"));
 }
 
+// Keep one successful worker warm briefly across Live retries. Stills,
+// cancellations, errors and leaving the camera always release their worker.
+let idleDetector;
+let detectorExpiry;
+
+export function releaseLiveDetector() {
+  clearTimeout(detectorExpiry);
+  idleDetector?.terminate();
+  idleDetector = null;
+}
+
 export function detectCanvasQuad(source, expectedAspect = 1, maxDimension = 480, { signal, forTracking = false } = {}) {
   if (typeof Worker === "undefined") {
     return Promise.reject(new Error("Automatic detection is unavailable. Adjust corners manually."));
   }
   return new Promise((resolve, reject) => {
-    const worker = new Worker(CV_WORKER_URL);
+    const worker = (forTracking && idleDetector) || new Worker(CV_WORKER_URL);
+    if (worker === idleDetector) {
+      clearTimeout(detectorExpiry);
+      idleDetector = null;
+    }
     let frame;
     let workerReady = false;
     let trackerReady = false;
@@ -356,7 +405,12 @@ export function detectCanvasQuad(source, expectedAspect = 1, maxDimension = 480,
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener("abort", abort);
-      worker.terminate();
+      if (forTracking && callback === resolve) {
+        releaseLiveDetector();
+        worker.onmessage = worker.onerror = null;
+        idleDetector = worker;
+        detectorExpiry = setTimeout(releaseLiveDetector, 15000);
+      } else worker.terminate();
       callback(value);
     };
     const abort = () => finish(reject, new DOMException("Detection cancelled", "AbortError"));

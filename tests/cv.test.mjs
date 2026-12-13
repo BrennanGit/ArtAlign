@@ -54,7 +54,7 @@ test("tracking confidence requires distributed support on a visible plane", () =
 });
 
 test("tracking cadence always yields and targets a bounded sample rate", () => {
-  assert.equal(trackingScheduleDelay(20), 105);
-  assert.equal(trackingScheduleDelay(100), 80);
-  assert.equal(trackingScheduleDelay(Number.NaN), 125);
+  assert.equal(trackingScheduleDelay(8), 52);
+  assert.equal(trackingScheduleDelay(100), 200);
+  assert.equal(trackingScheduleDelay(Number.NaN), 60);
 });

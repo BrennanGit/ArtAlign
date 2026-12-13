@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#f2f0e9">
     <title>ArtAlign</title>
-    <link rel="stylesheet" href="styles.css?runtime=8">
+    <link rel="stylesheet" href="styles.css?runtime=9">
     <link rel="apple-touch-icon" href="./icons/icon-192.png">
     <link rel="manifest" href="./manifest.webmanifest">
     <meta name="apple-mobile-web-app-title" content="ArtAlign">
@@ -40,6 +40,11 @@
           <div id="viewMenu" class="view-menu" hidden>
             <button id="photoButton" type="button">Project onto photo</button>
             <button id="liveButton" type="button">Project onto video</button>
+            <div id="cameraControls" class="camera-controls" hidden>
+              <label for="cameraSelect">Camera</label>
+              <select id="cameraSelect" disabled></select>
+              <button id="wideButton" type="button" hidden>Widest view</button>
+            </div>
             <button id="exportButton" type="button">Download</button>
             <button id="canvasSizeButton" type="button">Canvas size</button>
           </div>
@@ -64,6 +69,7 @@
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg>
             </button>
           </div>
+          <button id="closeUpButton" class="close-up" type="button" hidden>Close-up</button>
           <div id="trackingLabel" class="status-announcer" role="status" aria-live="polite"></div>
           <div id="opencvIssue" class="opencv-issue" role="status" aria-live="polite" hidden>
             <span class="opencv-issue-mark" aria-hidden="true">CV</span>
@@ -137,6 +143,6 @@
 
     <input id="referenceInput" type="file" accept="image/*" multiple hidden>
     <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
-    <script type="module" src="./src/app.js?runtime=14"></script>
+    <script type="module" src="./src/app.js?runtime=15"></script>
   </body>
 </html>

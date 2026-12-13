@@ -281,7 +281,8 @@ That supports normal comparison and could later also support a projector/tracing
 Use OpenCV.js.
 
 The main thread downsamples to a 480 pixel long edge at most and transfers
-RGBA pixels to a disposable worker. The worker combines contours, line
+RGBA pixels to a worker. Live can reuse it for up to 15 seconds after a
+result. Stills release it immediately. The worker combines contours, line
 intersections and colour regions to find candidate quadrilaterals. It
 checks for consistent contrast along the four sides and compares the
 estimated physical aspect ratio under perspective with the project ratio.
@@ -365,7 +366,13 @@ Camera input:
 
     navigator.mediaDevices.getUserMedia()
 
-Prefer the rear-facing camera.
+Prefer the rear-facing camera. After permission the Live menu lists the
+video inputs available to the browser. A lens change releases the old
+stream before requesting the selected device. If the request fails,
+try to restore the previous device when its ID is known. Device IDs are
+session-only. Offer the minimum supported zoom and a way to restore
+the initial zoom when a wider setting is available. Both lens and zoom
+changes restart registration in normal mode.
 
 ### Live pipeline
 
@@ -403,7 +410,21 @@ It checks pyramidal Lucas–Kanade matches in both directions and uses
 RANSAC to estimate a homography. The inliers must cover enough of the
 painting. Nearby edges with a colour change matching the initial frame
 can correct accumulated drift. The tracker runs on the main thread with
-a 125 ms target interval and at least 80 ms of yield between samples.
+a 60 ms target interval. It yields for at least 32 ms and twice the last
+processing time before requesting the next video frame.
+
+### Close-up tracking
+
+With the full painting visible, Close-up confirms the detected or manually
+adjusted corners. This optional mode samples at up to 400 pixels and tracks
+details across the visible part of the painting. It allows projected corners
+outside the camera image. Extrapolated coordinates stay in the tracker.
+Project saves and manual adjustment retain the last fully visible quad.
+
+Close-up skips boundary correction and checks the spatial spread of inliers
+and changes in projected shape. On loss it hides the overlay and waits for
+Find canvas. Capture requires the full painting. End close-up returns to
+automatic detection. Both actions work best after pulling back.
 
 ### Tracking confidence
 
@@ -416,8 +437,8 @@ Maintain a confidence value based on things such as:
 - canvas area/shape
 
 Confirmed Live tracking draws a dashed cyan quad with translucent fill.
-Below 0.35 confidence the app hides the overlay and retries detection after
-700 ms. A tracking step over 250 ms pauses automatic updates and offers manual
+In normal mode, below 0.35 confidence the app hides the overlay and retries detection after
+400 ms. A tracking step over 250 ms pauses automatic updates and offers manual
 corners. Redetect restarts acquisition. Manual adjustment and the CV issue
 chip remain available when automatic registration fails.
 

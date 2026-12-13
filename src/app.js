@@ -1,6 +1,6 @@
 import { AssetCache, imageFromBlob } from "./assets.js";
 import { CanonicalCompositor, layerSourcePoint, referenceBounds, referenceSourcePoint } from "./canonical.js?runtime=6";
-import { CanvasTracker, detectCanvasQuad, rectifySource, trackingScheduleDelay } from "./cv.js?runtime=6";
+import { CanvasTracker, fullyVisible, detectCanvasQuad, releaseLiveDetector, rectifySource, trackingScheduleDelay } from "./cv.js?runtime=7";
 import { applyLinkedTransform, applyReferenceHandle, clampPoint, gestureFromPointers, nearestCorner, relativePointerSamples, panAndZoomView, panViewByPointer, relativePointer, zoomFocusFromPointer, zoomViewAt } from "./input.js?runtime=5";
 import {
   ASPECT_PRESETS,
@@ -36,6 +36,8 @@ let view = "canonical";
 let background = null;
 let cameraStream = null;
 let cameraRequest = 0;
+let cameraZoom = null;
+let changingZoom = false;
 let autosave;
 let renderToken = 0;
 let activeCorner = -1;
@@ -48,6 +50,7 @@ let previewRunning = false;
 let previewDirty = false;
 let rectificationSession = null;
 let canvasTracker = null;
+let closeUpLost = false;
 let trackingFrame = 0;
 let trackingFrameKind = null;
 let reacquireTimer = 0;
@@ -113,6 +116,9 @@ function bindEvents() {
     if (event.key === "Escape") setViewMenuOpen(false);
   });
   elements.photoButton.addEventListener("click", () => togglePhotoView().catch(showError));
+  elements.closeUpButton.addEventListener("click", () => toggleCloseUp().catch(showError));
+  elements.cameraSelect.addEventListener("change", () => startCamera(elements.cameraSelect.value).catch(showError));
+  elements.wideButton.addEventListener("click", () => toggleWideCamera().catch(showError));
   elements.liveButton.addEventListener("click", () => toggleLiveView().catch(showError));
   elements.exportButton.addEventListener("click", () => exportCanvas().catch(showError));
   elements.canvasSizeButton.addEventListener("click", openCanvasSizeDialog);
@@ -359,6 +365,7 @@ async function setView(nextView) {
     if (cameraStream) stopCamera();
   }
   view = nextView;
+  updateLiveControls();
   project.workspaceView = nextView;
   const canonical = view === "canonical";
   elements.editorCanvas.style.display = canonical ? "block" : "none";
@@ -384,7 +391,7 @@ async function setView(nextView) {
   elements.photoButton.classList.toggle("active", view === "photo");
   elements.liveButton.classList.toggle("active", view === "live");
   elements.photoButton.textContent = "Project onto photo";
-  elements.liveButton.textContent = "Project onto video";
+  elements.liveButton.textContent = view === "live" ? "Return to canvas" : "Project onto video";
   applyCanvasView();
   await refresh();
 }
@@ -431,7 +438,7 @@ async function refresh(rebuild = true, updateControls = true) {
     : rebuild ? await compositor.rebuild(project, renderOptions) : compositor.canvas;
   if (token !== renderToken) return;
   renderer?.setOverlay(overlay);
-  renderer?.setProjection(project.projection.quad);
+  renderer?.setProjection(canvasTracker?.displayQuad ?? project.projection.quad);
   if (view === "canonical") {
     const canvas = elements.editorCanvas;
     const dimensions = rectificationSession ? imageDimensions(rectificationSession.image) : project.canvas.resolution;
@@ -610,8 +617,15 @@ async function handleInspectorClick(event) {
   if (action === "cancel-reference-rectification") return finishReferenceRectification(false);
   if (action === "redetect") return redetectCanvas();
   if (action === "edit-corners") {
+    if (view === "live" && (!cameraStream || changingZoom)) return;
     canvasDetectionAbort?.abort();
-    if (view === "live") stopLiveTracking();
+    if (view === "live") {
+      stopLiveTracking();
+      project.projection.tracking = "manual";
+      closeUpLost = false;
+      clearOpenCvIssue();
+      updateLiveControls();
+    }
     project.mode = MODES.EDIT_CORNERS;
     elements.trackingLabel.textContent = "Manual corners";
     renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
@@ -988,15 +1002,85 @@ async function returnToCanvas() {
   scheduleSave();
 }
 
-async function startCamera() {
+async function populateCameraMenu(stream, selectedId) {
+  const track = stream.getVideoTracks()[0];
+  if (!track) return;
+  const settings = track.getSettings?.() ?? {};
+  const currentId = settings.deviceId || selectedId;
+  const select = elements.cameraSelect;
+  select.replaceChildren(new Option(track.label || "Current camera", currentId || ""));
+  select.disabled = true;
+  elements.cameraControls.hidden = false;
+  // Some browsers expose a logical rear camera with a range of zoom
+  // settings. Only offer a wider view if the track actually advertises one.
+  const min = track.getCapabilities?.()?.zoom?.min;
+  if (track.applyConstraints && Number.isFinite(min) && Number.isFinite(settings.zoom) && min < settings.zoom) {
+    cameraZoom = { track, min, initial: settings.zoom, wide: false };
+    elements.wideButton.textContent = "Widest view";
+    elements.wideButton.hidden = false;
+  }
+
+  // Request names only after permission. Device IDs stay in this live session.
+  const devices = await navigator.mediaDevices.enumerateDevices?.();
+  if (stream !== cameraStream || !devices) return;
+  const cameras = devices.filter(d => d.kind === "videoinput" && d.deviceId);
+  if (!cameras.length) return;
+  if (cameras.some(d => d.deviceId === currentId)) select.replaceChildren();
+  for (const [i, camera] of cameras.entries()) {
+    select.add(new Option(camera.label || `Camera ${i + 1}`, camera.deviceId));
+  }
+  select.value = currentId || "";
+  select.disabled = select.options.length < 2;
+}
+
+async function toggleWideCamera() {
+  if (!cameraZoom || changingZoom || captureInProgress) return;
+  const zoom = cameraZoom;
+  const target = zoom.wide ? zoom.initial : zoom.min;
+  setViewMenuOpen(false);
+  changingZoom = true;
+  canvasDetectionAbort?.abort();
+  stopLiveTracking();
+  closeUpLost = false;
+  project.projection.tracking = "searching";
+  renderer?.setProjection(project.projection.quad, 0);
+  updateLiveControls();
+  try {
+    await zoom.track.applyConstraints({ advanced: [{ zoom: target }] });
+    if (cameraZoom !== zoom) return;
+    const actual = zoom.track.getSettings().zoom;
+    if (!Number.isFinite(actual) || Math.abs(actual - target) > 0.01) throw new Error("The camera did not apply this zoom level.");
+    zoom.wide = !zoom.wide;
+    elements.wideButton.textContent = zoom.wide ? "Restore zoom" : "Widest view";
+  } catch (error) {
+    if (cameraZoom === zoom) showError(error);
+  } finally {
+    if (cameraZoom === zoom) {
+      changingZoom = false;
+      await redetectCanvas();
+    }
+  }
+}
+
+async function startCamera(deviceId, recovering = false) {
   if (!navigator.mediaDevices?.getUserMedia) return showError(new Error("Camera access is unavailable. Use Photo instead."));
+  if (captureInProgress) return;
+  setViewMenuOpen(false);
+  const previous = cameraStream?.getVideoTracks()[0]?.getSettings?.().deviceId;
   stopCamera();
   const request = cameraRequest;
   const owner = project;
+  if (view === "live") {
+    project.projection.tracking = "searching";
+    project.mode = MODES.VIEW;
+    elements.trackingLabel.textContent = "Switching camera…";
+    updateLiveControls();
+    drawInteraction();
+  }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-        facingMode: { ideal: "environment" },
+        ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "environment" } }),
         width: { ideal: 1280, max: 1920 },
         height: { ideal: 720, max: 1080 },
       },
@@ -1017,15 +1101,82 @@ async function startCamera() {
     project.source = { kind: "live", assetId: null };
     project.mode = MODES.EDIT_CORNERS;
     await setView("live");
-    if (request === cameraRequest && isCurrent(owner)) await redetectCanvas();
+    if (request !== cameraRequest || !isCurrent(owner)) return;
+    populateCameraMenu(stream, deviceId).catch(error => console.warn("Camera choices unavailable", error));
+    await redetectCanvas();
   } catch (error) {
     if (cameraRequest !== request) return;
     stopCamera();
+    if (deviceId && previous && !recovering && isCurrent(owner)) {
+      showError(new Error("Camera unavailable. Returning to the previous camera."));
+      return startCamera(previous, true);
+    }
+    if (view === "live" && isCurrent(owner)) await returnToCanvas();
     showError(new Error(`Camera could not start: ${error.message}`));
   }
 }
 
+function updateLiveControls() {
+  const button = elements.closeUpButton;
+  button.hidden = view !== "live";
+  if (button.hidden) return;
+  const active = Boolean(canvasTracker?.closeUp);
+  button.classList.toggle("active", active);
+  button.textContent = closeUpLost ? "Find canvas" : active ? "End close-up" : "Close-up";
+  button.disabled = !cameraStream || (!closeUpLost && !canvasTracker && project.projection.tracking !== "manual");
+  button.title = active || closeUpLost ? "Show the full painting to redetect" : "Confirm the four corners before moving closer";
+  updateModeChip();
+}
+
+async function toggleCloseUp() {
+  if (!cameraStream || view !== "live") return;
+  closeLayerPanel();
+  if (canvasTracker?.closeUp || closeUpLost) return redetectCanvas();
+
+  // Confirm the latest measured plane, or the user's hand-adjusted corners.
+  // Both modes must use the same instant when changing sample resolution.
+  const frame = freezeVideoFrame(elements.cameraVideo);
+  if (canvasTracker) {
+    try {
+      if (canvasTracker.track(frame).confidence < 0.35) return trackingLost(new Error("Lost the canvas during confirmation"));
+    } catch (error) {
+      return trackingLost(error);
+    }
+  }
+  const quad = canvasTracker?.rawQuad ?? project.projection.quad;
+  if (!fullyVisible(quad)) {
+    setOpenCvIssue("Show all four corners first");
+    return;
+  }
+  const controller = new AbortController();
+  canvasDetectionAbort?.abort();
+  canvasDetectionAbort = controller;
+  stopLiveTracking();
+  project.mode = MODES.VIEW;
+  project.projection.tracking = "searching";
+  updateLiveControls();
+  try {
+    await startLiveTracking(frame, quad, controller.signal, true);
+    if (controller.signal.aborted) return;
+    project.projection.tracking = "tracking";
+    renderer?.setProjection(quad, OVERLAY_OPACITY);
+    clearOpenCvIssue();
+    updateLiveControls();
+    drawInteraction();
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    project.mode = MODES.EDIT_CORNERS;
+    project.projection.tracking = "manual";
+    reportOpenCvIssue("Close-up unavailable · check corners and detail", error);
+    updateLiveControls();
+    drawInteraction();
+  } finally {
+    if (canvasDetectionAbort === controller) canvasDetectionAbort = null;
+  }
+}
+
 async function redetectCanvas() {
+  if (view === "live" && (!cameraStream || changingZoom)) return;
   const source = view === "live" ? elements.cameraVideo : background;
   if (!source) return;
   canvasDetectionAbort?.abort();
@@ -1033,9 +1184,11 @@ async function redetectCanvas() {
   const detectionAbort = new AbortController();
   canvasDetectionAbort = detectionAbort;
   if (view === "live") stopLiveTracking();
+  closeUpLost = false;
   project.mode = MODES.EDIT_CORNERS;
   project.projection.tracking = "searching";
   project.projection.confidence = 0;
+  updateLiveControls();
   elements.trackingLabel.textContent = "Searching for canvas...";
   renderer?.setProjection(project.projection.quad, view === "live" ? 0 : OVERLAY_OPACITY);
   let detectionAccepted = false;
@@ -1086,16 +1239,19 @@ async function redetectCanvas() {
     drawInteraction();
     if (view === "live") scheduleReacquisition();
   } finally {
-    if (canvasDetectionAbort === detectionAbort) canvasDetectionAbort = null;
+    if (canvasDetectionAbort === detectionAbort) {
+      canvasDetectionAbort = null;
+      updateLiveControls();
+    }
   }
 }
 
-async function startLiveTracking(source, quad, signal) {
-  const tracker = new CanvasTracker();
+async function startLiveTracking(source, quad, signal, closeUp = false) {
+  const tracker = new CanvasTracker({ closeUp });
   try {
     const featureCount = await tracker.initialize(source, quad);
     if (signal.aborted) return;
-    if (featureCount < 8) throw new Error("Not enough image detail to track the canvas");
+    if (featureCount < (closeUp ? 12 : 8)) throw new Error("Not enough image detail to track the canvas");
     canvasTracker = tracker;
     queueTrackingFrame();
   } finally {
@@ -1134,6 +1290,7 @@ function trackLiveFrame() {
       project.projection.confidence = 0;
       project.mode = MODES.EDIT_CORNERS;
       stopLiveTracking();
+      updateLiveControls();
       renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
       elements.trackingLabel.textContent = "Tracking paused to keep this device responsive. Adjust corners or Redetect.";
       reportOpenCvIssue("Tracking paused · device is busy", new Error(`OpenCV tracking took ${Math.round(processingMs)}ms`));
@@ -1142,33 +1299,35 @@ function trackLiveFrame() {
     }
     project.projection.confidence = result.confidence;
     if (result.confidence >= 0.35) {
-      project.projection.quad = result.quad;
+      if (fullyVisible(result.quad)) project.projection.quad = result.quad;
       project.projection.tracking = "tracking";
       const opacity = OVERLAY_OPACITY * Math.min(1, result.confidence / 0.65);
       renderer?.setProjection(result.quad, opacity);
-      elements.trackingLabel.textContent = `Tracking canvas ${Math.round(result.confidence * 100)}%`;
+      elements.trackingLabel.textContent = `${canvasTracker.closeUp ? "Tracking close-up" : "Tracking canvas"} ${Math.round(result.confidence * 100)}%`;
       clearOpenCvIssue();
       drawInteraction();
       queueTrackingFrame(trackingScheduleDelay(processingMs));
       return;
     }
-    project.projection.tracking = "searching";
-    renderer?.setProjection(project.projection.quad, 0);
-    elements.trackingLabel.textContent = "Tracking lost. Searching...";
-    reportOpenCvIssue("Tracking lost · hold camera steady", new Error(`Only ${result.trackedFeatures} features remained`));
-    stopLiveTracking();
-    drawInteraction();
-    scheduleReacquisition();
+    trackingLost(new Error(`Only ${result.trackedFeatures} features remained`));
   } catch (error) {
-    console.warn("Live tracking paused", error);
-    project.projection.tracking = "searching";
-    renderer?.setProjection(project.projection.quad, 0);
-    elements.trackingLabel.textContent = "Searching for canvas...";
-    reportOpenCvIssue("Tracking error · redetect", error);
-    stopLiveTracking();
-    drawInteraction();
-    scheduleReacquisition();
+    trackingLost(error);
   }
+}
+
+function trackingLost(error) {
+  closeUpLost = canvasTracker?.closeUp ?? false;
+  project.projection.tracking = "searching";
+  project.projection.confidence = 0;
+  renderer?.setProjection(project.projection.quad, 0);
+  stopLiveTracking();
+  const message = closeUpLost ? "Pull back and tap Find canvas" : "Tracking lost · hold camera steady";
+  elements.trackingLabel.textContent = message;
+  reportOpenCvIssue(message, error);
+  updateLiveControls();
+  drawInteraction();
+  // A rectangle inside the painting is not a valid replacement for it.
+  if (!closeUpLost) scheduleReacquisition();
 }
 
 function scheduleReacquisition() {
@@ -1177,7 +1336,7 @@ function scheduleReacquisition() {
   reacquireTimer = setTimeout(() => {
     reacquireTimer = 0;
     redetectCanvas();
-  }, 700);
+  }, 400);
 }
 
 function stopLiveTracking() {
@@ -1200,6 +1359,11 @@ function stopLiveTracking() {
 
 async function capturePainting() {
   if (captureInProgress) return;
+  if (view === "live" && (project.projection.tracking === "searching" ||
+      (canvasTracker && !fullyVisible(canvasTracker.rawQuad)))) {
+    alert("Show the whole painting and confirm its corners before capturing.");
+    return;
+  }
   const owner = project;
   const sourceView = view;
   const source = sourceView === "live" ? freezeVideoFrame(elements.cameraVideo) : background;
@@ -1310,6 +1474,14 @@ function freezeVideoFrame(video) {
 }
 
 function stopCamera() {
+  closeUpLost = false;
+  cameraZoom = null;
+  changingZoom = false;
+  elements.cameraControls.hidden = true;
+  elements.wideButton.hidden = true;
+  elements.cameraSelect.replaceChildren();
+  canvasDetectionAbort?.abort();
+  releaseLiveDetector();
   cameraRequest++;
   stopLiveTracking();
   renderer?.stop();
@@ -1350,6 +1522,7 @@ function pointerDown(event) {
       clearTimeout(reacquireTimer);
       reacquireTimer = 0;
       project.projection.tracking = "manual";
+      updateLiveControls();
       updateCorner(point);
       renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
       elements.trackingLabel.textContent = "Manual corners";
@@ -1704,7 +1877,10 @@ function drawInteraction() {
   if (view === "canonical" && rectificationSession) drawQuad(context, stageBounds.width, stageBounds.height, rectificationSession.quad);
   if (view !== "canonical" && project.mode === MODES.EDIT_CORNERS) drawQuad(context, stageBounds.width, stageBounds.height);
   if (view === "live" && project.mode !== MODES.EDIT_CORNERS && project.projection.tracking === "tracking") {
-    drawDetectedQuad(context, stageBounds.width, stageBounds.height);
+    context.beginPath();
+    context.rect(0, 0, stageBounds.width, stageBounds.height);
+    context.clip();
+    drawDetectedQuad(context, stageBounds.width, stageBounds.height, canvasTracker?.displayQuad);
   }
   if (view === "canonical" && (project.mode === MODES.COMPOSE_REFERENCE || project.mode === MODES.TRANSFORM)) drawReferenceSelection(context, stageBounds.width, stageBounds.height);
   if (view === "canonical" && project.mode === MODES.MASK && brushCursor) drawMaskCursor(context, stageBounds.width, stageBounds.height);
@@ -1787,7 +1963,7 @@ function drawQuad(context, width, height, quad = project.projection.quad) {
 function drawDetectedQuad(context, width, height, quad = project.projection.quad) {
   const points = quad.map((point) => ({ x: point.x * width, y: point.y * height }));
   context.save();
-  context.fillStyle = "rgb(73 214 208 / 11%)";
+  context.fillStyle = canvasTracker?.closeUp ? "transparent" : "rgb(73 214 208 / 11%)";
   context.strokeStyle = "#49d6d0";
   context.lineWidth = 3;
   context.setLineDash([12, 7]);

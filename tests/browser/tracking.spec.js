@@ -57,7 +57,7 @@ test('live corners follow a pan, settle on the target and reset on reacquisition
   expect(resetError).toBeLessThan(0.5);
 });
 
-test('live capture samples the tracked plane while the overlay is still catching up', async ({ page }) => {
+async function startTestCamera(page) {
   page.on('pageerror', error => { throw error; });
   // Isolate the camera-to-capture path with known detection and tracker results.
   await page.route('**/src/cv-worker.js*', route => route.fulfill({
@@ -76,7 +76,7 @@ test('live capture samples the tracked plane while the overlay is still catching
   }));
   await page.goto('/');
   await page.evaluate(async () => {
-    const { CanvasTracker } = await import('/src/cv.js?runtime=6');
+    const { CanvasTracker } = await import('/src/cv.js?runtime=7');
     const canvas = document.createElement('canvas');
     canvas.width = 320;
     canvas.height = 160;
@@ -105,6 +105,11 @@ test('live capture samples the tracked plane while the overlay is still catching
       return 60;
     };
     CanvasTracker.prototype.track = function () {
+      if (this.closeUp) {
+        this.rawQuad = this.displayQuad = [{ x: -0.2, y: -0.2 }, { x: 1.2, y: -0.2 },
+          { x: 1.2, y: 1.2 }, { x: -0.2, y: 1.2 }];
+        if (window.loseTrack) return { confidence: 0, trackedFeatures: 0 };
+      }
       return { quad: this.displayQuad, confidence: 1, trackedFeatures: 60 };
     };
   });
@@ -113,6 +118,40 @@ test('live capture samples the tracked plane while the overlay is still catching
   await page.locator('#viewButton').click();
   await page.locator('#liveButton').click();
   await expect(page.locator('#trackingLabel')).toHaveText('Tracking canvas 100%');
+}
+
+test('close-up blocks cropped capture and waits for the whole canvas after loss', async ({ page }) => {
+  await startTestCamera(page);
+  const toggle = page.locator('#closeUpButton');
+  await toggle.click();
+  await expect(toggle).toHaveText('End close-up');
+  await expect(page.locator('#trackingLabel')).toHaveText('Tracking close-up 100%');
+  await page.locator('#layersButton').click();
+  const message = page.waitForEvent('dialog').then(async dialog => {
+    await dialog.accept();
+    return dialog.message();
+  });
+  await page.locator('[data-action="capture"]').click();
+  expect(await message).toContain('whole painting');
+  await page.locator('[data-action="close-panel"]').click();
+  await page.evaluate(() => { window.loseTrack = true; });
+  await expect(toggle).toHaveText('Find canvas');
+  await page.evaluate(() => { window.loseTrack = false; });
+  await expect(page.locator('#opencvIssueMessage')).toHaveText(/Pull back/);
+  await toggle.click();
+  await expect(page.locator('#trackingLabel')).toHaveText('Tracking canvas 100%');
+  await expect(toggle).toHaveText('Close-up');
+  await page.locator('#layersButton').click();
+  await page.locator('[data-action="edit-corners"]').click();
+  await page.locator('[data-action="close-panel"]').click();
+  await toggle.click();
+  await expect(page.locator('#trackingLabel')).toHaveText('Tracking close-up 100%');
+  await toggle.click();
+  await expect(page.locator('#trackingLabel')).toHaveText('Tracking canvas 100%');
+});
+
+test('live capture samples the tracked plane while the overlay is still catching up', async ({ page }) => {
+  await startTestCamera(page);
   await page.locator('#layersButton').click();
   await page.locator('[data-action="capture"]').click();
   await expect(page.locator('.layer-name strong', { hasText: 'Capture 01' })).toBeVisible();

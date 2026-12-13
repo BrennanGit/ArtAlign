@@ -115,6 +115,12 @@ moves a painting across a stationary, high-contrast background. Its border
 differs from the wall in colour at nearly identical brightness. The test
 checks that the tracker stays with the painting and releases a blank frame.
 
+The separate close-up test projects a generated textured canvas through
+104 frames of zoom, pan and pullback. It checks the overlay at visible
+interior points even while all corners are outside the frame, then checks
+loss on a blank image. The private benchmark continues to use normal mode
+because its annotations mark cropped paintings as unusable.
+
 ### Private samples
 
 Place local JPEGs, PNGs, MOVs and MP4s anywhere under `tracking_samples/`.
@@ -213,8 +219,14 @@ version, project size, lighting and any failures separately from Chromium.
   scrolling, off-canvas pen and eraser strokes, pinch cancellation and mask feel.
 - [ ] Grant, deny and retry rear camera access. Switch projects during a prompt
   and check the camera indicator after leaving Live.
+- [ ] In Live, check the Menu camera list against the available lenses.
+  Switch cameras and try Widest view and Restore zoom if offered. Check
+  registration after switching, including near the edges of a wide lens.
 - [ ] Compare manual corners with automatic registration under tilt, glare,
   partial brush occlusion and a competing frame. Check recovery and overlay lag.
+- [ ] Confirm a painting with Close-up. Push in slowly, pan over marks,
+  briefly cover part of the painting and pull back. Check drift, capture
+  restrictions, End close-up and recovery with Find canvas.
 - [ ] Verify portrait photo orientation, loupe placement, repeated capture,
   rectification, PNG output and restoration after backgrounding or locking.
 - [ ] Reopen after rapid edits and mask strokes. Check warning visibility and

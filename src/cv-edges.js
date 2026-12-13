@@ -14,10 +14,6 @@ function sides({ width, height }, quad) {
   });
 }
 
-function pixelsOf(frame) {
-  return frame.getContext("2d").getImageData(0, 0, frame.width, frame.height).data;
-}
-
 function indexAt(frame, side, t, offset) {
   const x = Math.floor(side.a.x + t * side.dx + offset * side.nx);
   const y = Math.floor(side.a.y + t * side.dy + offset * side.ny);
@@ -26,7 +22,7 @@ function indexAt(frame, side, t, offset) {
 }
 
 export function captureEdges(frame, quad) {
-  const data = pixelsOf(frame);
+  const data = frame.data;
   return sides(frame, quad).map(side => Array.from({ length: samples }, (_, i) => {
     const t = (i + 0.5) / samples;
     const inside = indexAt(frame, side, t, 3);
@@ -82,7 +78,7 @@ function alignSide(frame, data, side, reference) {
 }
 
 export function refineEdges(frame, quad, reference) {
-  const data = pixelsOf(frame);
+  const data = frame.data;
   const lines = sides(frame, quad).map((side, i) => alignSide(frame, data, side, reference[i]));
   const corners = [];
   for (let i = 0; i < 4; i++) {
