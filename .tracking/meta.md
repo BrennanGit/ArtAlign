@@ -1,7 +1,7 @@
 # Tracking Meta Index
 
 - Index created: {YYYY-MM-DD}
-- Last updated: 2026-12-13 14:26 UTC
+- Last updated: 2026-12-15 11:10 UTC
 
 ---
 
@@ -21,6 +21,11 @@
 
 ---
 ## Tasks
+
+- [done] 055-live-viewfinder — Live camera viewfinder (2026-12-15) — Owner: agent
+  Type: feature
+  Files: src/app.js, src/renderer.js, index.html, styles.css, tests/browser/{camera,tracking}.spec.js, README.md, spec.md, docs/development.md, .tracking/architecture.md
+  Functions: setView(), applyCanvasView(), updateCameraFrame(), populateCameraMenu(), updateLiveControls(), editProjectionCorners(), startCamera(), stopCamera(), ProjectionRenderer.render()
 
 - [done] 054-live-camera — Choose a camera in Live (2026-12-13) — Owner: agent
   Type: feature

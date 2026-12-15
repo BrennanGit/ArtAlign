@@ -18,7 +18,7 @@ Reference transforms and the project homography must never be merged in persiste
 - **Raw stage-relative coordinates** convert viewport input into the stage's normalized coordinate system without clamping. Navigation uses these coordinates so wheel and pinch zoom preserve the actual focus point even when it is outside the canvas.
 - **Editing coordinates** stay raw for drawing strokes, including coalesced samples, so source points outside the plane can be transformed onto it later. Mask and corner edits clamp to `[0, 1]`. Corner hit testing uses the raw point first, so a handle's generous local circular target cannot extend across unrelated field space.
 
-The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project and excluded from undo history. It is a navigation transform applied to the rendered stage. It does not alter canonical content, homography data, or source raster coordinates.
+The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project and excluded from undo history. It applies to the editor and Photo. Live fits the entire camera frame independently and preserves editor navigation. It does not alter canonical content, homography data, or source raster coordinates.
 
 ## Runtime Boundaries
 
@@ -29,7 +29,7 @@ The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project 
 - `src/history.js` records bounded JSON snapshots without navigation or timestamps.
 - `src/geometry.js`: pure homography, corner ordering, and quad validation.
 - `src/canonical.js`: rebuild-on-change flat layer compositor and editing hit geometry.
-- `src/renderer.js`: shared WebGL still/video background and perspective projection.
+- `src/renderer.js`: WebGL perspective overlay with either an opaque still or transparency over inline video.
 - `src/cv.js` loads OpenCV, coordinates detection, tracks the painting and rectifies captures. The detected frame seeds live optical flow. Capture uses unsmoothed corners.
 - `src/cv-worker.js` estimates the initial quad in a worker. Only Live retries reuse an idle worker, for up to 15 seconds. `src/cv-edges.js` checks nearby colour boundaries during live tracking.
 - `src/cv-close-up.js` loads on confirmation. Projected corners outside the camera remain transient in CanvasTracker. Saved corner positions and manual handles stay bounded.
@@ -37,7 +37,7 @@ The stage view transform (`panX`, `panY`, and `zoom`) is saved with the project 
 
 ## Rendering Contract
 
-The canonical compositor resolves visible rasters before painting, skips superseded builds and clears its reusable reference canvas on every use. It produces one flat transparent texture. `ProjectionRenderer` inverse-maps display pixels through the current homography and blends that texture over a static image or current video frame. Changing camera geometry does not rebuild canonical content. Off-canvas drawing strokes remain in their layer source raster for future transforms; the canonical viewport previews them in the surrounding field, outside the exported/projection texture.
+The canonical compositor resolves visible rasters before painting, skips superseded builds and clears its reusable reference canvas on every use. It produces one flat transparent texture. `ProjectionRenderer` inverse-maps display pixels through the current homography and blends that texture over a static image or above the native video element. In Live, viewport and intrinsic video resizes can arrive independently. Both layers share one fitted stage. Changing camera geometry does not rebuild canonical content. Off-canvas drawing strokes remain in their layer source raster for future transforms; the canonical viewport previews them in the surrounding field, outside the exported/projection texture.
 
 ## Persistence Contract
 

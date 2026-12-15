@@ -16,6 +16,7 @@ uniform sampler2D u_overlay;
 uniform mat3 u_inverseHomography;
 uniform float u_overlayOpacity;
 uniform int u_blendMode;
+uniform bool u_overlayOnly;
 
 vec3 blend(vec3 base, vec3 top) {
   if (u_blendMode == 1) return base * top;
@@ -26,12 +27,16 @@ vec3 blend(vec3 base, vec3 top) {
 
 void main() {
   vec2 screenPoint = vec2(v_uv.x, 1.0 - v_uv.y);
-  vec4 background = texture2D(u_background, screenPoint);
   vec3 projected = u_inverseHomography * vec3(screenPoint, 1.0);
   vec2 uv = projected.xy / projected.z;
   bool inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
   vec4 overlay = inside ? texture2D(u_overlay, uv) : vec4(0.0);
   float alpha = overlay.a * u_overlayOpacity;
+  if (u_overlayOnly) {
+    gl_FragColor = vec4(overlay.rgb * alpha, alpha);
+    return;
+  }
+  vec4 background = texture2D(u_background, screenPoint);
   vec3 composed = mix(background.rgb, blend(background.rgb, overlay.rgb), alpha);
   gl_FragColor = vec4(composed, 1.0);
 }`;
@@ -44,18 +49,16 @@ export class ProjectionRenderer {
     this.quad = null;
     this.opacity = 0.72;
     this.blendMode = "normal";
-    this.animation = 0;
-    this.animationKind = null;
     this.backgroundDirty = true;
     this.overlayDirty = true;
     this.#initialize();
     canvas.addEventListener("webglcontextlost", (event) => {
       event.preventDefault();
-      this.stop();
+      this.gl = null;
     });
     canvas.addEventListener("webglcontextrestored", () => {
       this.#initialize();
-      this.start();
+      this.render();
     });
   }
 
@@ -88,33 +91,13 @@ export class ProjectionRenderer {
     }
   }
 
-  start() {
-    if (this.animation) return;
-    const frame = () => {
-      this.animation = 0;
-      this.render();
-      this.#scheduleFrame(frame);
-    };
-    this.#scheduleFrame(frame);
-  }
-
-  stop() {
-    if (this.animationKind === "video" && typeof this.background?.cancelVideoFrameCallback === "function") {
-      this.background.cancelVideoFrameCallback(this.animation);
-    } else {
-      cancelAnimationFrame(this.animation);
-    }
-    this.animation = 0;
-    this.animationKind = null;
-  }
-
   render() {
     if (!this.gl) return;
     this.resize();
     const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.useProgram(this.program);
-    if (this.backgroundDirty || this.background instanceof HTMLVideoElement) {
+    if (this.backgroundDirty) {
       uploadTexture(gl, this.backgroundTexture, this.background, [29, 31, 30, 255]);
       this.backgroundDirty = false;
     }
@@ -136,22 +119,13 @@ export class ProjectionRenderer {
     }
     gl.uniformMatrix3fv(this.uniforms.inverse, false, transpose3(inverse));
     gl.uniform1f(this.uniforms.opacity, opacity);
+    gl.uniform1i(this.uniforms.overlayOnly, this.background === null);
     gl.uniform1i(this.uniforms.blend, ["normal", "multiply", "screen", "difference"].indexOf(this.blendMode));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
-  #scheduleFrame(callback) {
-    if (this.background instanceof HTMLVideoElement && typeof this.background.requestVideoFrameCallback === "function") {
-      this.animationKind = "video";
-      this.animation = this.background.requestVideoFrameCallback(callback);
-    } else {
-      this.animationKind = "animation";
-      this.animation = requestAnimationFrame(callback);
-    }
-  }
-
   #initialize() {
-    const gl = this.canvas.getContext("webgl", { alpha: false, antialias: true });
+    const gl = this.canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false });
     if (!gl) throw new Error("WebGL is not supported by this browser");
     this.gl = gl;
     this.program = createProgram(gl, vertexSource, fragmentSource);
@@ -171,6 +145,7 @@ export class ProjectionRenderer {
     this.uniforms = {
       inverse: gl.getUniformLocation(this.program, "u_inverseHomography"),
       opacity: gl.getUniformLocation(this.program, "u_overlayOpacity"),
+      overlayOnly: gl.getUniformLocation(this.program, "u_overlayOnly"),
       blend: gl.getUniformLocation(this.program, "u_blendMode"),
     };
   }
@@ -205,7 +180,7 @@ function createTexture(gl) {
 
 function uploadTexture(gl, texture, source, fallback) {
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  if (source && (!(source instanceof HTMLVideoElement) || source.readyState >= 2)) {
+  if (source) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
   } else {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(fallback));

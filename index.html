@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#f2f0e9">
     <title>ArtAlign</title>
-    <link rel="stylesheet" href="styles.css?runtime=9">
+    <link rel="stylesheet" href="styles.css?runtime=10">
     <link rel="apple-touch-icon" href="./icons/icon-192.png">
     <link rel="manifest" href="./manifest.webmanifest">
     <meta name="apple-mobile-web-app-title" content="ArtAlign">
@@ -28,6 +28,17 @@
 
     <section id="workspaceView" class="workspace" hidden>
       <header class="app-header">
+        <div id="cameraControls" class="camera-controls" hidden>
+          <button id="exitLiveButton" type="button" aria-label="Return to canvas" title="Return to canvas">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+          <div class="lens-picker">
+            <label for="cameraSelect">Camera</label>
+            <span id="cameraStatus"></span>
+            <select id="cameraSelect" disabled aria-describedby="cameraStatus"></select>
+          </div>
+          <button id="wideButton" type="button" hidden>Widest view</button>
+        </div>
         <button id="backButton" class="icon-button" title="Projects" aria-label="Back to projects">&#8592;</button>
         <button id="projectName" class="project-name" title="Rename project"></button>
         <button id="saveState" class="save-state" aria-live="polite" disabled></button>
@@ -40,11 +51,6 @@
           <div id="viewMenu" class="view-menu" hidden>
             <button id="photoButton" type="button">Project onto photo</button>
             <button id="liveButton" type="button">Project onto video</button>
-            <div id="cameraControls" class="camera-controls" hidden>
-              <label for="cameraSelect">Camera</label>
-              <select id="cameraSelect" disabled></select>
-              <button id="wideButton" type="button" hidden>Widest view</button>
-            </div>
             <button id="exportButton" type="button">Download</button>
             <button id="canvasSizeButton" type="button">Canvas size</button>
           </div>
@@ -54,9 +60,9 @@
       <main class="work-area">
         <section id="viewportPanel" class="viewport-panel" aria-label="Painting viewport">
           <div id="stage" class="stage">
+            <video id="cameraVideo" autoplay muted playsinline></video>
             <canvas id="projectionCanvas" aria-label="Projected painting overlay"></canvas>
             <canvas id="editorCanvas" aria-label="Canonical canvas editor"></canvas>
-            <video id="cameraVideo" autoplay muted playsinline></video>
             <div id="emptyHint" class="empty-hint">
               <button id="addReferenceButton" class="primary">Add a reference</button>
             </div>
@@ -69,7 +75,6 @@
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg>
             </button>
           </div>
-          <button id="closeUpButton" class="close-up" type="button" hidden>Close-up</button>
           <div id="trackingLabel" class="status-announcer" role="status" aria-live="polite"></div>
           <div id="opencvIssue" class="opencv-issue" role="status" aria-live="polite" hidden>
             <span class="opencv-issue-mark" aria-hidden="true">CV</span>
@@ -80,9 +85,24 @@
         <aside id="inspector" class="inspector" aria-label="Layers" aria-hidden="true" inert></aside>
       </main>
 
-      <button id="layersButton" class="layers-button" title="Layers" aria-label="Open layers" aria-controls="inspector" aria-expanded="false">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg>
-      </button>
+      <div class="camera-bar">
+        <button id="liveFind" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><circle cx="12" cy="12" r="4"/></svg>
+          Redetect
+        </button>
+        <button id="liveCorners" type="button" aria-label="Edit corners">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12-2 2 15H4z"/><path d="M4 4h4v4H4zM16 2h4v4h-4zM2 17h4v4H2zM18 17h4v4h-4z" fill="currentColor"/></svg>
+          Corners
+        </button>
+        <button id="liveCapture" type="button" aria-label="Capture painting" title="Capture painting"></button>
+        <button id="closeUpButton" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg>
+          <span id="closeUpLabel">Close-up</span>
+        </button>
+        <button id="layersButton" class="layers-button" title="Layers" aria-label="Open layers" aria-controls="inspector" aria-expanded="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg><span>Layers</span>
+        </button>
+      </div>
     </section>
 
     <dialog id="projectDialog">
@@ -143,6 +163,6 @@
 
     <input id="referenceInput" type="file" accept="image/*" multiple hidden>
     <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
-    <script type="module" src="./src/app.js?runtime=15"></script>
+    <script type="module" src="./src/app.js?runtime=16"></script>
   </body>
 </html>

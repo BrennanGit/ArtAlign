@@ -129,7 +129,7 @@ The view transform used for navigation is stored separately as `panX`, `panY`, a
 `zoom`. It changes how the stage is displayed but never changes canonical layer
 geometry or the project homography.
 
-Two-finger parallel movement pans the viewport in every view, and midpoint
+Two-finger parallel movement pans in the editor and Photo, and midpoint
 movement can be combined with pinch zoom. A single-pointer drag pans only in
 Photo view outside corner editing. In canonical editing views it operates the active tool.
 
@@ -366,13 +366,20 @@ Camera input:
 
     navigator.mediaDevices.getUserMedia()
 
-Prefer the rear-facing camera. After permission the Live menu lists the
+Prefer the rear-facing camera. After permission the Live header lists the
 video inputs available to the browser. A lens change releases the old
 stream before requesting the selected device. If the request fails,
 try to restore the previous device when its ID is known. Device IDs are
 session-only. Offer the minimum supported zoom and a way to restore
 the initial zoom when a wider setting is available. Both lens and zoom
 changes restart registration in normal mode.
+
+The viewfinder fits the complete inline video inside the available space
+without applying or changing saved editor navigation. Overlay and handles
+share the same stage. Watch both viewport and intrinsic video size changes.
+Restart registration on a camera aspect change. A lost close-up waits for
+explicit confirmation. Camera controls sit outside the preview, with the
+shutter and tools along the side in short landscape windows.
 
 ### Live pipeline
 
@@ -458,12 +465,10 @@ stills and frozen video frames. OpenCV handles detection and tracking.
 
 ### Shared live/still renderer
 
-The renderer should not care whether its background source is:
-
-- a static image
-- a live video frame
-
-The same projection path should be used in both cases.
+Both modes use the same perspective projection shader. Photo composition
+includes an opaque still background. Live uses the inline video element
+beneath a transparent WebGL overlay. Updating the projection does not
+upload the video as a texture.
 
 ### Canonical overlay
 

@@ -219,7 +219,10 @@ version, project size, lighting and any failures separately from Chromium.
   scrolling, off-canvas pen and eraser strokes, pinch cancellation and mask feel.
 - [ ] Grant, deny and retry rear camera access. Switch projects during a prompt
   and check the camera indicator after leaving Live.
-- [ ] In Live, check the Menu camera list against the available lenses.
+- [ ] Zoom and pan well off centre in the editor, enter Live and rotate both
+  ways during projection. Check that the whole camera image fits, handles
+  stay aligned, and leaving Live restores the original editor position.
+- [ ] In Live, check the header camera list against the available lenses.
   Switch cameras and try Widest view and Restore zoom if offered. Check
   registration after switching, including near the edges of a wide lens.
 - [ ] Compare manual corners with automatic registration under tilt, glare,

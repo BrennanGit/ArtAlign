@@ -19,7 +19,7 @@ import {
   resizeProjectCanvas,
   touchProject,
 } from "./model.js";
-import { ProjectionRenderer } from "./renderer.js";
+import { ProjectionRenderer } from "./renderer.js?runtime=2";
 import { ProjectHistory } from "./history.js?runtime=3";
 import { Autosave } from "./autosave.js";
 import { MemoryProjectStore, ProjectStore } from "./store.js";
@@ -37,6 +37,7 @@ let background = null;
 let cameraStream = null;
 let cameraRequest = 0;
 let cameraZoom = null;
+let liveRatio = 0;
 let changingZoom = false;
 let autosave;
 let renderToken = 0;
@@ -116,6 +117,17 @@ function bindEvents() {
     if (event.key === "Escape") setViewMenuOpen(false);
   });
   elements.photoButton.addEventListener("click", () => togglePhotoView().catch(showError));
+  elements.exitLiveButton.addEventListener("click", () => toggleLiveView().catch(showError));
+  elements.liveFind.addEventListener("click", () => redetectCanvas().catch(showError));
+  elements.liveCorners.addEventListener("click", () => editProjectionCorners().catch(showError));
+  elements.liveCapture.addEventListener("click", () => capturePainting().catch(showError));
+  elements.cameraVideo.addEventListener("resize", updateCameraFrame);
+  new ResizeObserver(() => {
+    if (view !== "live" || !cameraStream) return;
+    updateCameraFrame();
+    renderer?.render();
+    drawInteraction();
+  }).observe(elements.viewportPanel);
   elements.closeUpButton.addEventListener("click", () => toggleCloseUp().catch(showError));
   elements.cameraSelect.addEventListener("change", () => startCamera(elements.cameraSelect.value).catch(showError));
   elements.wideButton.addEventListener("click", () => toggleWideCamera().catch(showError));
@@ -365,6 +377,7 @@ async function setView(nextView) {
     if (cameraStream) stopCamera();
   }
   view = nextView;
+  elements.workspaceView.classList.toggle("live", view === "live");
   updateLiveControls();
   project.workspaceView = nextView;
   const canonical = view === "canonical";
@@ -382,10 +395,12 @@ async function setView(nextView) {
       background = image;
     }
     const dimensions = imageDimensions(view === "live" ? elements.cameraVideo : background);
-    elements.stage.style.setProperty("--stage-ratio", dimensions.width / dimensions.height || 1);
-    renderer?.setBackground(view === "live" ? elements.cameraVideo : background);
-    renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
-    if (view === "live") renderer?.start();
+    const ratio = dimensions.width / dimensions.height || 1;
+    liveRatio = view === "live" ? ratio : 0;
+    elements.stage.style.setProperty("--stage-ratio", ratio);
+    renderer?.setBackground(view === "live" ? null : background);
+    const searching = view === "live" && project.projection.tracking === "searching";
+    renderer?.setProjection(canvasTracker?.displayQuad ?? project.projection.quad, searching ? 0 : OVERLAY_OPACITY);
     elements.trackingLabel.textContent = project.projection.tracking === "tracking" ? "Tracking canvas" : "Manual corners";
   }
   elements.photoButton.classList.toggle("active", view === "photo");
@@ -448,7 +463,7 @@ async function refresh(rebuild = true, updateControls = true) {
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(rectificationSession?.image ?? overlay, 0, 0, canvas.width, canvas.height);
   }
-  elements.emptyHint.hidden = Boolean(rectificationSession) || project.referenceGroup.children.length > 0 || project.layers.some((layer) => layer.kind === "capture" || layer.kind === "guide" || layer.strokes?.length);
+  elements.emptyHint.hidden = view === "live" || Boolean(rectificationSession) || project.referenceGroup.children.length > 0 || project.layers.some((layer) => layer.kind === "capture" || layer.kind === "guide" || layer.strokes?.length);
   updateModeChip();
   if (updateControls) renderInspector();
   drawInteraction();
@@ -616,22 +631,7 @@ async function handleInspectorClick(event) {
   if (action === "redetect-reference") return redetectReference();
   if (action === "cancel-reference-rectification") return finishReferenceRectification(false);
   if (action === "redetect") return redetectCanvas();
-  if (action === "edit-corners") {
-    if (view === "live" && (!cameraStream || changingZoom)) return;
-    canvasDetectionAbort?.abort();
-    if (view === "live") {
-      stopLiveTracking();
-      project.projection.tracking = "manual";
-      closeUpLost = false;
-      clearOpenCvIssue();
-      updateLiveControls();
-    }
-    project.mode = MODES.EDIT_CORNERS;
-    elements.trackingLabel.textContent = "Manual corners";
-    renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
-    scheduleSave();
-    return refresh(false);
-  }
+  if (action === "edit-corners") return editProjectionCorners();
   if (action === "capture") return capturePainting();
   const layer = selectedLayer();
   if (action === "rectify-reference") return beginReferenceRectification(layer);
@@ -990,6 +990,41 @@ async function togglePhotoView() {
   elements.photoInput.click();
 }
 
+async function editProjectionCorners() {
+  if (view === "live" && (!cameraStream || changingZoom)) return;
+  canvasDetectionAbort?.abort();
+  if (view === "live") {
+    stopLiveTracking();
+    project.projection.tracking = "manual";
+    closeUpLost = false;
+    clearOpenCvIssue();
+    updateLiveControls();
+  }
+  project.mode = MODES.EDIT_CORNERS;
+  elements.trackingLabel.textContent = "Manual corners";
+  renderer?.setProjection(project.projection.quad, OVERLAY_OPACITY);
+  scheduleSave();
+  return refresh(false);
+}
+
+// A device rotation can resize the viewport and the camera feed separately.
+// Only a change of camera aspect invalidates the measured plane.
+function updateCameraFrame() {
+  const { videoWidth, videoHeight } = elements.cameraVideo;
+  if (view !== "live" || !cameraStream || !liveRatio || !videoWidth || !videoHeight) return;
+  const ratio = videoWidth / videoHeight;
+  if (liveRatio === ratio) return;
+  liveRatio = ratio;
+  elements.stage.style.setProperty("--stage-ratio", ratio);
+  if (canvasTracker?.closeUp) {
+    trackingLost(new Error("Camera orientation changed"));
+  } else if (!closeUpLost && !captureInProgress) {
+    redetectCanvas().catch(showError);
+  }
+  renderer?.render();
+  drawInteraction();
+}
+
 async function toggleLiveView() {
   closeLayerPanel();
   if (view === "live") return returnToCanvas();
@@ -1010,10 +1045,14 @@ async function populateCameraMenu(stream, selectedId) {
   const select = elements.cameraSelect;
   select.replaceChildren(new Option(track.label || "Current camera", currentId || ""));
   select.disabled = true;
-  elements.cameraControls.hidden = false;
   // Some browsers expose a logical rear camera with a range of zoom
   // settings. Only offer a wider view if the track actually advertises one.
-  const min = track.getCapabilities?.()?.zoom?.min;
+  let min;
+  try {
+    min = track.getCapabilities?.()?.zoom?.min;
+  } catch {
+    // Lens enumeration remains useful even without zoom capabilities.
+  }
   if (track.applyConstraints && Number.isFinite(min) && Number.isFinite(settings.zoom) && min < settings.zoom) {
     cameraZoom = { track, min, initial: settings.zoom, wide: false };
     elements.wideButton.textContent = "Widest view";
@@ -1031,6 +1070,7 @@ async function populateCameraMenu(stream, selectedId) {
   }
   select.value = currentId || "";
   select.disabled = select.options.length < 2;
+  updateLiveControls();
 }
 
 async function toggleWideCamera() {
@@ -1099,6 +1139,7 @@ async function startCamera(deviceId, recovering = false) {
     }
     background = elements.cameraVideo;
     project.source = { kind: "live", assetId: null };
+    project.projection.tracking = "searching";
     project.mode = MODES.EDIT_CORNERS;
     await setView("live");
     if (request !== cameraRequest || !isCurrent(owner)) return;
@@ -1118,11 +1159,20 @@ async function startCamera(deviceId, recovering = false) {
 
 function updateLiveControls() {
   const button = elements.closeUpButton;
-  button.hidden = view !== "live";
-  if (button.hidden) return;
+  elements.cameraControls.hidden = view !== "live";
+  if (view !== "live") return;
+  const busy = !cameraStream || changingZoom;
+  const manual = project.projection.tracking === "manual";
+  const searching = project.projection.tracking === "searching";
+  elements.liveFind.disabled = busy;
+  elements.liveCorners.disabled = busy;
+  elements.liveCorners.setAttribute("aria-pressed", String(manual));
+  elements.liveCapture.disabled = busy || searching || captureInProgress;
+  const state = busy ? "Switching" : closeUpLost ? "Lost" : manual ? "Manual" : searching ? "Searching" : "Tracking";
+  elements.cameraStatus.textContent = " · " + state;
   const active = Boolean(canvasTracker?.closeUp);
-  button.classList.toggle("active", active);
-  button.textContent = closeUpLost ? "Find canvas" : active ? "End close-up" : "Close-up";
+  button.setAttribute("aria-pressed", String(active));
+  elements.closeUpLabel.textContent = closeUpLost ? "Find canvas" : active ? "End close-up" : "Close-up";
   button.disabled = !cameraStream || (!closeUpLost && !canvasTracker && project.projection.tracking !== "manual");
   button.title = active || closeUpLost ? "Show the full painting to redetect" : "Confirm the four corners before moving closer";
   updateModeChip();
@@ -1477,6 +1527,7 @@ function stopCamera() {
   closeUpLost = false;
   cameraZoom = null;
   changingZoom = false;
+  liveRatio = 0;
   elements.cameraControls.hidden = true;
   elements.wideButton.hidden = true;
   elements.cameraSelect.replaceChildren();
@@ -1484,7 +1535,6 @@ function stopCamera() {
   releaseLiveDetector();
   cameraRequest++;
   stopLiveTracking();
-  renderer?.stop();
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = null;
   elements.cameraVideo.srcObject = null;
@@ -1498,6 +1548,11 @@ function pointerDown(event) {
   pointers.set(event.pointerId, rawPoint);
   navigationPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (navigationPointers.size === 2) {
+    if (view === "live") {
+      cancelProvisionalInteraction();
+      suppressEditingUntilPointersClear = true;
+      return;
+    }
     beginPinchNavigation();
     return;
   }
@@ -1568,7 +1623,7 @@ function pointerDown(event) {
 
 function pointerMove(event) {
   if (navigationPointers.has(event.pointerId)) navigationPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  if (pinchStart && navigationPointers.size >= 2) {
+  if (view !== "live" && pinchStart && navigationPointers.size >= 2) {
     const gesture = gestureFromPointers(navigationPointers);
     project.view = panAndZoomView(pinchStart.view, pinchStart.gesture, gesture, pinchStart.focus, {
       width: elements.stage.clientWidth, height: elements.stage.clientHeight,
@@ -1577,7 +1632,7 @@ function pointerMove(event) {
     drawInteraction();
     return;
   }
-  if (photoPanStart && navigationPointers.size === 1) {
+  if (view === "photo" && photoPanStart && navigationPointers.size === 1) {
     project.view = panViewByPointer(
       photoPanStart.view,
       photoPanStart.pointer,
@@ -1682,6 +1737,7 @@ function pointerLeave() {
 function wheelZoom(event) {
   if (!project) return;
   event.preventDefault();
+  if (view === "live") return;
   const deltaScale = event.deltaMode === WheelEvent.DOM_DELTA_LINE
     ? 16
     : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? elements.stage.clientHeight : 1;
@@ -1735,6 +1791,10 @@ function cancelProvisionalInteraction() {
 
 function applyCanvasView() {
   if (!project) return;
+  if (view === "live") {
+    elements.stage.style.transform = "none";
+    return;
+  }
   project.view ??= { panX: 0, panY: 0, zoom: 1, rotation: 0 };
   const { panX = 0, panY = 0, zoom = 1 } = project.view;
   elements.stage.style.transform = `translate(${panX * 100}%, ${panY * 100}%) scale(${zoom})`;

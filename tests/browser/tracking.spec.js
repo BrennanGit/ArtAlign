@@ -152,8 +152,7 @@ test('close-up blocks cropped capture and waits for the whole canvas after loss'
 
 test('live capture samples the tracked plane while the overlay is still catching up', async ({ page }) => {
   await startTestCamera(page);
-  await page.locator('#layersButton').click();
-  await page.locator('[data-action="capture"]').click();
+  await page.locator('#liveCapture').click();
   await expect(page.locator('.layer-name strong', { hasText: 'Capture 01' })).toBeVisible();
   const blue = await page.locator('#editorCanvas').evaluate(canvas =>
     canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[2]);

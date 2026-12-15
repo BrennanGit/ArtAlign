@@ -78,11 +78,6 @@ button svg, .fixed-layer svg { width: 20px; height: 20px; fill: none; stroke: cu
 .header-tools .icon-button { width: 38px; min-width: 38px; }
 .view-menu { max-height: calc(100dvh - 84px); overflow-y: auto; position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: 208px; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); }
 .view-menu button { display: block; width: 100%; min-height: 38px; padding: 6px 10px; border: 0; text-align: left; }
-.view-menu:has(.camera-controls:not([hidden])) { width: min(272px, calc(100vw - 32px)); }
-.camera-controls { margin: 4px 0; padding: 10px; border-block: 1px solid var(--line); }
-.camera-controls label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.camera-controls select { width: 100%; height: 42px; text-overflow: ellipsis; padding: 5px; font-size: 16px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
-.camera-controls button { margin-top: 6px; color: var(--accent-dark); background: var(--paper); text-align: center; }
 .view-menu button:hover, .view-menu button.active { background: var(--paper); color: var(--accent-dark); }
 
 .work-area { height: calc(100dvh - 58px); }
@@ -103,8 +98,6 @@ button svg, .fixed-layer svg { width: 20px; height: 20px; fill: none; stroke: cu
 .mode-done { width: 24px; min-width: 24px; height: 24px; min-height: 24px; display: grid; place-items: center; padding: 0; border-color: rgb(255 255 255 / 28%); background: rgb(73 214 208 / 15%); color: white; }
 .mode-done:hover { border-color: var(--signal); }
 .mode-done svg { width: 15px; height: 15px; }
-.close-up { position: absolute; z-index: 7; top: 10px; right: 10px; min-height: 40px; padding: 6px 13px; background: rgb(22 26 24 / 87%); color: #fff; border-color: rgb(73 214 208 / 55%); font-size: 13px; font-weight: 600; }
-.close-up.active { background: var(--signal); color: #16211e; }
 .status-announcer { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .opencv-issue { position: absolute; z-index: 8; left: 10px; bottom: 10px; display: flex; align-items: center; gap: 8px; max-width: min(420px, calc(100% - 84px)); padding: 7px 10px 7px 8px; border: 1px solid rgb(255 180 154 / 60%); border-radius: 5px; background: rgb(38 27 24 / 94%); color: #fff4ee; box-shadow: 0 4px 18px rgb(0 0 0 / 28%); font-size: 11px; line-height: 1.2; }
 .opencv-issue-mark { display: grid; width: 24px; height: 24px; flex: 0 0 24px; place-items: center; border: 1px solid rgb(255 180 154 / 70%); border-radius: 4px; color: #ffb49a; font-size: 9px; font-weight: 700; letter-spacing: .04em; }
@@ -203,4 +196,66 @@ dialog input, dialog select { min-height: 34px; padding: 0 8px; border: 1px soli
   .mode-chip { top: 8px; left: 8px; max-width: calc(100% - 16px); }
   .opencv-issue { left: 8px; bottom: 8px; max-width: calc(100% - 76px); }
   input, select, textarea { font-size: 16px; }
+}
+/* The feed and overlay share one untransformed rectangle. Let the browser
+   fit that rectangle inside the space left by the camera controls. */
+.workspace:not(.live) .camera-bar > :not(#layersButton),
+.workspace:not(.live) #layersButton span { display: none; }
+.workspace.live {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: #101312;
+  color: #f7f9f8;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.live .app-header { height: auto; padding: 7px 10px; gap: 6px; background: transparent; border: 0; }
+.live .app-header > :not(.camera-controls, .header-tools),
+.live #undoButton, .live #redoButton, .live .mode-chip { display: none; }
+.live .work-area { height: auto; min-height: 0; min-width: 0; }
+.live .viewport-panel { background: #060807; container-type: size; }
+.live .stage { width: min(100cqw, calc(100cqh * var(--stage-ratio))); background: #060807; box-shadow: none; will-change: auto; }
+.live #cameraVideo { visibility: visible; object-fit: contain; }
+.live .opencv-issue { max-width: calc(100% - 20px); pointer-events: none; }
+
+.camera-controls { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
+.camera-controls button, .live #viewButton {
+  display: grid; place-items: center; min-width: 42px; height: 42px;
+  color: inherit; background: #262c2a; border: 0; border-radius: 50%;
+}
+.camera-controls #wideButton { padding: 0 12px; border-radius: 22px; color: var(--signal); white-space: nowrap; font-size: 13px; }
+.lens-picker { min-width: 0; flex: 1; font-size: 11px; line-height: 1.25; color: #b9c4c1; }
+.lens-picker label { color: var(--signal); font-weight: 700; }
+.lens-picker select {
+  display: block; width: 100%; min-height: 26px; padding: 0; color-scheme: dark;
+  font-size: 16px; border: 0; background: transparent; color: white; text-overflow: ellipsis;
+}
+.lens-picker select:disabled { appearance: none; opacity: 1; -webkit-text-fill-color: white; }
+.live .camera-bar {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center;
+  justify-self: center; width: min(100%, 540px); padding: 10px 4px;
+}
+.live .camera-bar button {
+  position: static; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 100%; min-width: 0; gap: 5px; min-height: 54px; height: auto; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; box-shadow: none;
+  font-size: 12px; line-height: 1.1; color: #f7f9f8;
+}
+.live .camera-bar button svg { width: 23px; height: 23px; }
+.live .camera-bar button[aria-pressed="true"], .live .camera-bar #layersButton[aria-expanded="true"] {
+  opacity: 1; pointer-events: auto; color: var(--signal);
+}
+.live .camera-bar #liveCapture {
+  justify-self: center; width: 58px; height: 58px; border-radius: 50%;
+  border: 3px solid white; padding: 4px; background: white content-box;
+}
+.live .camera-bar #liveCapture:active { background-color: var(--signal); }
+.live .inspector { color: var(--ink); bottom: calc(84px + env(safe-area-inset-bottom)); }
+@media (orientation: landscape) and (max-height: 600px) {
+  .workspace.live { grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) 86px; }
+  .live .app-header { padding-block: 4px; }
+  .live .camera-bar {
+    grid-area: 1 / 2 / 3 / 3; grid-template-columns: 1fr; grid-template-rows: repeat(5, 1fr);
+    height: min(100%, 440px); align-self: center; padding: 0; overflow-y: auto;
+  }
+  .live .inspector { right: calc(90px + env(safe-area-inset-right)); bottom: 8px; width: min(372px, 70vw); max-height: 66dvh; }
 }
